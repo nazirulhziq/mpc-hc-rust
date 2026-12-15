@@ -1,0 +1,9 @@
+[package]
+name = "mpc-subtitle"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Subtitle model and parsers (SRT first) for the MPC-HC Rust rewrite"
+
+[lib]
+path = "src/lib.rs"

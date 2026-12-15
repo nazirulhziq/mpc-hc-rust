@@ -1,0 +1,9 @@
+[package]
+name = "mpc-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Shared types for the MPC-HC Rust rewrite (time, media ids, errors)"
+
+[lib]
+path = "src/lib.rs"
