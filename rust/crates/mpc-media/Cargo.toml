@@ -1,0 +1,12 @@
+[package]
+name = "mpc-media"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+ffmpeg-next = { version = "8.1", default-features = false, features = ["format", "software-scaling", "software-resampling"] }
+mpc-core = { path = "../mpc-core" }
+
+[dev-dependencies]
+tempfile = "3"
