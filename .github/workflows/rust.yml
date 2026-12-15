@@ -2,7 +2,6 @@ name: Rust workspace
 
 on:
   push:
-    branches: [rust-rewrite, rust, develop]
     paths:
       - "rust/**"
       - ".github/workflows/rust.yml"
