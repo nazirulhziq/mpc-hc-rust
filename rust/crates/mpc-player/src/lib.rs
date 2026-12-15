@@ -121,18 +121,25 @@ impl<S: MediaSource> Player<S> {
         self.state = PlayState::Playing;
     }
 
-    /// Start or resume playback. On an ended player this restarts from 0.
-    pub fn play(&mut self, now_ms: i64) {
+    /// Start or resume playback. On an ended player this rewinds the source
+    /// (via [`MediaSource::seek`]) and restarts from 0.
+    ///
+    /// A refused rewind leaves the player [`PlayState::Ended`] unchanged.
+    pub fn play(&mut self, now_ms: i64) -> Result<(), PlayerError> {
         match self.state {
-            PlayState::Empty | PlayState::Playing => {}
+            PlayState::Empty | PlayState::Playing => Ok(()),
             PlayState::Ended => {
+                let src = self.source.as_mut().ok_or(PlayerError::NoMedia)?;
+                src.seek(TimeMs::ZERO)?;
                 self.clock.seek(TimeMs::ZERO, now_ms);
                 self.clock.play(now_ms);
                 self.state = PlayState::Playing;
+                Ok(())
             }
             PlayState::Stopped | PlayState::Paused => {
                 self.clock.play(now_ms);
                 self.state = PlayState::Playing;
+                Ok(())
             }
         }
     }
@@ -146,11 +153,14 @@ impl<S: MediaSource> Player<S> {
     }
 
     /// `play` when paused/stopped/ended, `pause` when playing. No-op when empty.
-    pub fn toggle(&mut self, now_ms: i64) {
+    pub fn toggle(&mut self, now_ms: i64) -> Result<(), PlayerError> {
         match self.state {
-            PlayState::Playing => self.pause(now_ms),
+            PlayState::Playing => {
+                self.pause(now_ms);
+                Ok(())
+            }
             PlayState::Paused | PlayState::Stopped | PlayState::Ended => self.play(now_ms),
-            PlayState::Empty => {}
+            PlayState::Empty => Ok(()),
         }
     }
 
@@ -159,10 +169,12 @@ impl<S: MediaSource> Player<S> {
         if self.state == PlayState::Empty {
             return Ok(());
         }
-        self.clock.pause(now_ms);
+        // Rewind the source first: if it refuses, the clock and state are
+        // untouched (the player keeps playing where it was).
         if let Some(src) = self.source.as_mut() {
             src.seek(TimeMs::ZERO)?;
         }
+        self.clock.pause(now_ms);
         self.clock.seek(TimeMs::ZERO, now_ms);
         self.state = PlayState::Stopped;
         Ok(())
@@ -170,8 +182,10 @@ impl<S: MediaSource> Player<S> {
 
     /// Seek to `to` (clamped to the media range), keeping the playing state.
     ///
-    /// Seeking away from the end of an ended player leaves it paused at the
-    /// target. The clock only moves if the source accepted the seek.
+    /// A seek to the exact end from an ended player keeps it ended; a seek
+    /// earlier leaves it paused at the target. A nonzero seek while stopped
+    /// leaves it paused at the target. The clock only moves if the source
+    /// accepted the seek.
     pub fn seek(&mut self, to: TimeMs, now_ms: i64) -> Result<(), PlayerError> {
         let target = match self.clock.duration() {
             Some(d) => TimeMs(to.0.clamp(0, d.0)),
@@ -180,8 +194,14 @@ impl<S: MediaSource> Player<S> {
         let src = self.source.as_mut().ok_or(PlayerError::NoMedia)?;
         src.seek(target)?;
         self.clock.seek(target, now_ms);
-        if self.state == PlayState::Ended {
-            self.state = PlayState::Paused;
+        let at_end = matches!(self.clock.duration(), Some(d) if target.0 >= d.0);
+        match self.state {
+            // Seeking to the exact end stays ended; anything earlier pauses.
+            PlayState::Ended if !at_end => self.state = PlayState::Paused,
+            // A nonzero seek off the stopped position leaves the player paused
+            // at the target; zero keeps the Stopped invariant.
+            PlayState::Stopped if target.0 > 0 => self.state = PlayState::Paused,
+            _ => {}
         }
         Ok(())
     }
@@ -312,10 +332,10 @@ mod tests {
         p.pause(1_000);
         assert_eq!(p.state(), PlayState::Paused);
         assert_eq!(p.tick(9_000), TimeMs(1_000));
-        p.toggle(9_000);
+        p.toggle(9_000).unwrap();
         assert_eq!(p.state(), PlayState::Playing);
         assert_eq!(p.tick(10_000), TimeMs(2_000));
-        p.toggle(10_000);
+        p.toggle(10_000).unwrap();
         assert_eq!(p.state(), PlayState::Paused);
         assert_eq!(p.tick(20_000), TimeMs(2_000));
     }
@@ -326,7 +346,7 @@ mod tests {
         p.open(MockSource::fixed(3_000), 0);
         assert_eq!(p.tick(5_000), TimeMs(3_000));
         assert_eq!(p.state(), PlayState::Ended);
-        p.play(5_000);
+        p.play(5_000).unwrap();
         assert_eq!(p.state(), PlayState::Playing);
         assert_eq!(p.tick(5_000), TimeMs(0));
         assert_eq!(p.tick(6_000), TimeMs(1_000));
@@ -381,7 +401,7 @@ mod tests {
         p.stop(3_000).unwrap();
         assert_eq!(p.state(), PlayState::Stopped);
         assert_eq!(p.tick(4_000), TimeMs(0));
-        p.play(5_000);
+        p.play(5_000).unwrap();
         assert_eq!(p.state(), PlayState::Playing);
         assert_eq!(p.tick(6_000), TimeMs(1_000));
     }
@@ -443,5 +463,77 @@ mod tests {
         assert_eq!(p.tick(4_000), TimeMs(0));
         assert_eq!(p.tick(5_000), TimeMs(1_000));
         assert_eq!(p.duration(), Some(TimeMs(20_000)));
+    }
+
+    #[test]
+    fn play_from_ended_rewinds_the_source() {
+        let mut p = P::new();
+        p.open(MockSource::fixed(3_000), 0);
+        assert_eq!(p.tick(5_000), TimeMs(3_000));
+        assert_eq!(p.state(), PlayState::Ended);
+        p.play(5_000).unwrap();
+        assert_eq!(p.state(), PlayState::Playing);
+        assert_eq!(p.source.as_ref().unwrap().seeks, vec![TimeMs(0)]);
+        assert_eq!(p.tick(6_000), TimeMs(1_000));
+    }
+
+    #[test]
+    fn play_from_ended_keeps_ended_when_source_refuses_rewind() {
+        let mut p = P::new();
+        p.open(MockSource::fixed(3_000), 0);
+        assert_eq!(p.tick(5_000), TimeMs(3_000));
+        p.source.as_mut().unwrap().fail_seek = true;
+        let err = p.play(5_000).unwrap_err();
+        assert!(matches!(err, PlayerError::Seek(_)));
+        assert_eq!(p.state(), PlayState::Ended);
+        assert_eq!(p.tick(9_000), TimeMs(3_000));
+    }
+
+    #[test]
+    fn failed_stop_keeps_playing() {
+        let mut p = P::new();
+        p.open(MockSource::fixed(10_000), 0);
+        assert_eq!(p.tick(2_000), TimeMs(2_000));
+        p.source.as_mut().unwrap().fail_seek = true;
+        let err = p.stop(2_000).unwrap_err();
+        assert!(matches!(err, PlayerError::Seek(_)));
+        assert_eq!(p.state(), PlayState::Playing);
+        assert_eq!(p.tick(3_000), TimeMs(3_000));
+        assert_eq!(p.tick(4_000), TimeMs(4_000));
+    }
+
+    #[test]
+    fn seek_to_exact_end_from_ended_stays_ended() {
+        let mut p = P::new();
+        p.open(MockSource::fixed(5_000), 0);
+        assert_eq!(p.tick(9_000), TimeMs(5_000));
+        assert_eq!(p.state(), PlayState::Ended);
+        p.seek(TimeMs(5_000), 9_000).unwrap();
+        assert_eq!(p.state(), PlayState::Ended);
+        assert_eq!(p.tick(9_000), TimeMs(5_000));
+    }
+
+    #[test]
+    fn nonzero_seek_from_stopped_is_paused() {
+        let mut p = P::new();
+        p.open(MockSource::fixed(10_000), 0);
+        p.stop(1_000).unwrap();
+        assert_eq!(p.state(), PlayState::Stopped);
+        p.seek(TimeMs(2_000), 1_000).unwrap();
+        assert_eq!(p.state(), PlayState::Paused);
+        assert_eq!(p.tick(5_000), TimeMs(2_000));
+        p.play(5_000).unwrap();
+        assert_eq!(p.tick(6_000), TimeMs(3_000));
+    }
+
+    #[test]
+    fn short_clip_at_half_speed_ends_exactly() {
+        let mut p = P::new();
+        p.open(MockSource::fixed(3), 0);
+        p.set_rate(0.5, 0).unwrap();
+        assert_eq!(p.tick(5), TimeMs(3)); // 2.5 ms rounds up for display
+        assert_eq!(p.state(), PlayState::Playing);
+        assert_eq!(p.tick(6), TimeMs(3));
+        assert_eq!(p.state(), PlayState::Ended);
     }
 }
