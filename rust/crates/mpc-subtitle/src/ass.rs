@@ -2,6 +2,8 @@ use crate::{normalize, parse_digits, timestamp_ms, Cue, ParseError};
 
 /// Parse ASS/SSA dialogue in file order, using the active `[Events]` `Format:`
 /// line to locate Start, End and Text. Styles and other event types are ignored.
+/// Timestamps require exactly two centisecond digits. Override tags and `\h`
+/// (hard space) are left for the renderer.
 pub fn parse_ass(input: &str) -> Result<Vec<Cue>, ParseError> {
     let mut in_events = false;
     let mut format = None;
@@ -155,10 +157,22 @@ mod tests {
     }
 
     #[test]
+    fn parses_ssa_without_bom_and_keeps_hard_spaces() {
+        let input = "[Events]\r\nFormat: Marked, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\r\nDialogue: Marked=0,0:00:01.00,0:00:02.00,Default,,0,0,0,,A\\hB\r\n";
+        let cues = parse_ass(input).unwrap();
+        assert_eq!(cues.len(), 1);
+        assert_eq!(cues[0].text, "A\\hB");
+    }
+
+    #[test]
     fn reports_invalid_event_formats_and_dialogue() {
         for (input, expected) in [
             (
                 "[Events]\nFormat: Start, Style, Text",
+                ParseError::BadAssFormat { line: 2 },
+            ),
+            (
+                "[Events]\nFormat: Start, End, Style",
                 ParseError::BadAssFormat { line: 2 },
             ),
             (

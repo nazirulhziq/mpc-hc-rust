@@ -2,6 +2,8 @@ use crate::{normalize, parse_digits, timestamp_ms, timing_tokens, Cue, ParseErro
 
 /// Parse a WebVTT document in file order. Cue identifiers, settings and
 /// NOTE/STYLE/REGION blocks are discarded; inline cue markup is kept verbatim.
+/// Timestamps require exactly three millisecond digits. `NOTE` always starts
+/// a comment; `STYLE` and `REGION` can be cue IDs if followed by a timing line.
 pub fn parse_vtt(input: &str) -> Result<Vec<Cue>, ParseError> {
     let normalized = normalize(input);
     let mut lines = normalized.lines();
@@ -114,12 +116,26 @@ mod tests {
     #[test]
     fn requires_a_header_and_accepts_header_only() {
         assert_eq!(parse_vtt("WEBVTT\n").unwrap(), []);
+        assert_eq!(parse_vtt("WEBVTT\n\n").unwrap(), []);
         for invalid in ["", "WEBVTTwrong\n\n", "00:01.000 --> 00:02.000\nHi"] {
             assert!(matches!(
                 parse_vtt(invalid),
                 Err(ParseError::MissingVttHeader)
             ));
         }
+    }
+
+    #[test]
+    fn accepts_large_hours_and_empty_text_and_distinguishes_block_names() {
+        let input = "WEBVTT\n\nSTYLE\n100:00:00.000 --> 100:00:01.000\n\nNOTE\n100:00:02.000 --> 100:00:03.000";
+        assert_eq!(
+            parse_vtt(input).unwrap(),
+            [Cue {
+                start_ms: 360_000_000,
+                end_ms: 360_001_000,
+                text: String::new(),
+            }]
+        );
     }
 
     #[test]
