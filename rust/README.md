@@ -1,6 +1,6 @@
 # MPC-HC → Rust rewrite (Windows)
 
-Status: **M0 (scaffold)** — workspace builds, subtitle SRT parser has tests.
+Status: **M1 (in progress)** — SRT, WebVTT, and ASS/SSA dialogue parsers have tests.
 
 Target: a Rust-only Media Player Classic – Home Cinema for **Windows**, replacing the
 C++/Win32/DirectShow implementation in this repository. GPL-2.0-or-later, same as MPC-HC.
@@ -17,7 +17,7 @@ unit-by-unit verification: each new Rust unit is instead gated by its own tests
 rust/
   Cargo.toml                 workspace
   crates/mpc-core/           shared types (TimeMs, REFERENCE_TIME conversion)
-  crates/mpc-subtitle/       subtitle model + parsers (SRT now; VTT, ASS/SSA, SUP next)
+  crates/mpc-subtitle/       subtitle model + parsers (SRT, WebVTT, ASS/SSA dialogue)
   crates/…                   added per milestone below
 ```
 

@@ -1,15 +1,16 @@
 //! Subtitle model + parsers for the MPC-HC Rust rewrite.
 //!
-//! Scope of this crate: the text subtitle formats MPC-HC handles natively
-//! (SRT/SubRip and WebVTT). Bitmap formats
-//! (PGS/VobSub) need the renderer and come with `mpc-render` later.
+//! Text subtitle parsers: SRT/SubRip, WebVTT, and ASS/SSA dialogue.
+//! Bitmap formats (PGS/VobSub) need the renderer and come later.
 //!
 //! Parsers are pure functions over `&str` so they can be unit tested without a
 //! player instance and reused for file and stream input alike.
 
 use std::fmt;
 
+mod ass;
 mod vtt;
+pub use ass::parse_ass;
 pub use vtt::parse_vtt;
 
 /// One subtitle cue, in presentation order.
@@ -34,6 +35,10 @@ impl Cue {
 pub enum ParseError {
     /// A WebVTT document did not start with a valid `WEBVTT` signature.
     MissingVttHeader,
+    /// An ASS/SSA event format lacked a unique Start, End, or Text field.
+    BadAssFormat { line: usize },
+    /// An ASS/SSA dialogue line had no event format or too few fields.
+    BadAssDialogue { line: usize },
     /// A timing line was expected but the block had none.
     MissingTiming { block: usize },
     /// Two timestamps were not separated by `-->`.
@@ -52,6 +57,8 @@ impl fmt::Display for ParseError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             ParseError::MissingVttHeader => write!(f, "missing WEBVTT header"),
+            ParseError::BadAssFormat { line } => write!(f, "line {line}: bad ASS/SSA event format"),
+            ParseError::BadAssDialogue { line } => write!(f, "line {line}: bad ASS/SSA dialogue"),
             ParseError::MissingTiming { block } => {
                 write!(f, "block {block}: no timing line")
             }
