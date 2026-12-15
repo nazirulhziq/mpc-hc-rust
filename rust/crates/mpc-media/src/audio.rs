@@ -100,8 +100,15 @@ fn convert(source: &Audio, pts_ms: i64) -> Result<AudioFrame, MediaError> {
             ptr::null_mut(),
         ))?;
         ffmpeg_status(ffi::swr_init(swr.0))?;
-        let mut plane = samples.as_mut_ptr().cast::<u8>();
-        let written = ffi::swr_convert(swr.0, &mut plane, count, raw.extended_data.cast(), count);
+        // Pass a plane table: FFmpeg versions differ in its outer pointer constness.
+        let mut planes = [samples.as_mut_ptr().cast::<u8>()];
+        let written = ffi::swr_convert(
+            swr.0,
+            planes.as_mut_ptr(),
+            count,
+            raw.extended_data.cast(),
+            count,
+        );
         ffmpeg_status(written)?;
         // No rate conversion: packing or changing sample type should not buffer samples.
         if written != count {
