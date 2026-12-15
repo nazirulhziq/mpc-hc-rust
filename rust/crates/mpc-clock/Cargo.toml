@@ -1,0 +1,12 @@
+[package]
+name = "mpc-clock"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Playback clock for the MPC-HC Rust rewrite: play/pause/seek/speed anchored on host time"
+
+[dependencies]
+mpc-core = { path = "../mpc-core" }
+
+[lib]
+path = "src/lib.rs"
