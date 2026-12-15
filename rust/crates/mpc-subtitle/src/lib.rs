@@ -1,13 +1,16 @@
 //! Subtitle model + parsers for the MPC-HC Rust rewrite.
 //!
 //! Scope of this crate: the text subtitle formats MPC-HC handles natively
-//! (SRT/SubRip first, then WebVTT, ASS/SSA and VobSub/BLURAY SUP). Bitmap formats
+//! (SRT/SubRip and WebVTT). Bitmap formats
 //! (PGS/VobSub) need the renderer and come with `mpc-render` later.
 //!
 //! Parsers are pure functions over `&str` so they can be unit tested without a
 //! player instance and reused for file and stream input alike.
 
 use std::fmt;
+
+mod vtt;
+pub use vtt::parse_vtt;
 
 /// One subtitle cue, in presentation order.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -29,11 +32,13 @@ impl Cue {
 /// Failure while parsing a subtitle file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ParseError {
+    /// A WebVTT document did not start with a valid `WEBVTT` signature.
+    MissingVttHeader,
     /// A timing line was expected but the block had none.
     MissingTiming { block: usize },
     /// Two timestamps were not separated by `-->`.
     BadTimingLine { block: usize, line: String },
-    /// A timestamp could not be parsed as `HH:MM:SS[,.]mmm`.
+    /// A timestamp could not be parsed in the document's format.
     BadTimestamp { text: String },
     /// The end timestamp came before the start timestamp.
     ReversedCue {
@@ -46,6 +51,7 @@ pub enum ParseError {
 impl fmt::Display for ParseError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            ParseError::MissingVttHeader => write!(f, "missing WEBVTT header"),
             ParseError::MissingTiming { block } => {
                 write!(f, "block {block}: no timing line")
             }
@@ -74,8 +80,7 @@ impl std::error::Error for ParseError {}
 /// *not* tolerated (the format uses them as the separator), and trailing cue
 /// settings on the timing line (`00:00:01,000 --> 00:00:02,000 X1:0 Y1:0`).
 pub fn parse_srt(input: &str) -> Result<Vec<Cue>, ParseError> {
-    let normalized = input.strip_prefix('\u{feff}').unwrap_or(input);
-    let normalized = normalized.replace("\r\n", "\n").replace('\r', "\n");
+    let normalized = normalize(input);
 
     let mut cues = Vec::new();
     let mut block_index = 0usize;
@@ -131,6 +136,11 @@ pub fn parse_srt(input: &str) -> Result<Vec<Cue>, ParseError> {
 
 /// Parse `HH:MM:SS,mmm --> HH:MM:SS,mmm` (with optional trailing settings).
 pub fn parse_timing_line(line: &str, block: usize) -> Result<(i64, i64), ParseError> {
+    let (start, end) = timing_tokens(line, block)?;
+    Ok((parse_timestamp(start)?, parse_timestamp(end)?))
+}
+
+fn timing_tokens(line: &str, block: usize) -> Result<(&str, &str), ParseError> {
     let mut parts = line.split("-->");
     let start_text = parts.next().map(|s| s.trim()).unwrap_or("");
     let rest = parts.next().ok_or_else(|| ParseError::BadTimingLine {
@@ -145,9 +155,15 @@ pub fn parse_timing_line(line: &str, block: usize) -> Result<(i64, i64), ParseEr
     }
     let end_text = rest.split_whitespace().next().unwrap_or("");
 
-    let start_ms = parse_timestamp(start_text)?;
-    let end_ms = parse_timestamp(end_text)?;
-    Ok((start_ms, end_ms))
+    Ok((start_text, end_text))
+}
+
+fn normalize(input: &str) -> String {
+    input
+        .strip_prefix('\u{feff}')
+        .unwrap_or(input)
+        .replace("\r\n", "\n")
+        .replace('\r', "\n")
 }
 
 /// Parse `HH:MM:SS,mmm` (comma or dot before milliseconds) to milliseconds.
@@ -173,11 +189,6 @@ pub fn parse_timestamp(text: &str) -> Result<i64, ParseError> {
     let h: i64 = parse_digits(h, text)?;
     let m: i64 = parse_digits(m, text)?;
     let s: i64 = parse_digits(s, text)?;
-    if m > 59 || s > 59 {
-        return Err(ParseError::BadTimestamp {
-            text: text.to_string(),
-        });
-    }
 
     // "1" -> 100 ms, "12" -> 120 ms, "123" -> 123 ms, "1234" -> rejected.
     if frac.is_empty() || frac.len() > 3 || !frac.chars().all(|c| c.is_ascii_digit()) {
@@ -194,7 +205,20 @@ pub fn parse_timestamp(text: &str) -> Result<i64, ParseError> {
         frac_ms *= 100;
     }
 
-    Ok(((h * 60 + m) * 60 + s) * 1000 + frac_ms)
+    timestamp_ms(h, m, s, frac_ms, text)
+}
+
+fn timestamp_ms(h: i64, m: i64, s: i64, frac_ms: i64, text: &str) -> Result<i64, ParseError> {
+    if m < 60 && s < 60 {
+        // Minutes, seconds and fractional milliseconds are bounded by the parser.
+        if let Some(ms) = h
+            .checked_mul(3_600_000)
+            .and_then(|ms| ms.checked_add(m * 60_000 + s * 1_000 + frac_ms))
+        {
+            return Ok(ms);
+        }
+    }
+    Err(ParseError::BadTimestamp { text: text.into() })
 }
 
 fn frac_chars_to_ms(frac: &str) -> i64 {
@@ -260,6 +284,7 @@ mod tests {
 
     #[test]
     fn rejects_bad_timestamps() {
+        assert!(parse_timestamp("999999999999999999:00:00,000").is_err());
         assert!(matches!(
             parse_srt("1\nnope\nHi\n"),
             Err(ParseError::BadTimingLine { .. })
