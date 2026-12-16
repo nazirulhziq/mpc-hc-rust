@@ -3,7 +3,8 @@
   <Product Id="*" Name="MPC-HC Rust" Language="1033" Version="$(var.ProductVersion)"
            Manufacturer="MPC-HC Rust" UpgradeCode="1C07E80A-A8BB-4C0D-A9D1-3BFE906C8BD3">
     <Package InstallerVersion="500" Compressed="yes" InstallScope="perMachine" Platform="x64" />
-    <MajorUpgrade AllowSameVersionUpgrades="yes" DowngradeErrorMessage="A newer version of MPC-HC Rust is already installed." />
+    <MajorUpgrade Schedule="afterInstallInitialize" AllowSameVersionUpgrades="yes"
+                  DowngradeErrorMessage="A newer version of MPC-HC Rust is already installed." />
     <MediaTemplate EmbedCab="yes" />
     <Property Id="ARPCOMMENTS" Value="MPC-HC media player, rewritten in Rust." />
     <!-- Use a normal all-users shortcut without a per-user registry key path. -->

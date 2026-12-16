@@ -2,8 +2,9 @@ name: Windows release
 
 on:
   push:
-    branches: ["rust/m4-msi"]
+    branches: ["develop", "rust/m4-msi"]
     tags: ["v*"]
+    paths: ["rust/**", ".github/workflows/windows-release.yml"]
   workflow_dispatch:
 
 permissions:

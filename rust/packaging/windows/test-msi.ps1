@@ -10,6 +10,13 @@ $installDir = Join-Path $env:ProgramW6432 'MPC-HC Rust'
 $exe = Join-Path $installDir 'mpc-app.exe'
 $programs = [Environment]::GetFolderPath('CommonPrograms')
 $link = Join-Path $programs 'MPC-HC Rust.lnk'
+$uninstallKeys = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*'
+
+function Get-MachineUninstallEntry {
+    Get-ItemProperty -Path $uninstallKeys | Where-Object {
+        $_.DisplayName -eq 'MPC-HC Rust' -and $_.WindowsInstaller -eq 1
+    }
+}
 
 function Invoke-Installer([string]$Action, [string]$LogName) {
     $log = Join-Path $msi.DirectoryName $LogName
@@ -21,8 +28,8 @@ function Invoke-Installer([string]$Action, [string]$LogName) {
     Write-Host "msiexec $Action exited 0"
 }
 
-if ((Test-Path -LiteralPath $installDir) -or (Test-Path -LiteralPath $link)) {
-    throw 'MSI smoke test requires a clean machine (install directory and shortcut absent)'
+if ((Test-Path -LiteralPath $installDir) -or (Test-Path -LiteralPath $link) -or (Get-MachineUninstallEntry)) {
+    throw 'MSI smoke test requires a clean machine (install directory, shortcut, and ARP entry absent)'
 }
 
 Invoke-Installer /i msi-install.log
@@ -33,7 +40,16 @@ try {
     if ($dlls.Count -lt 7 -or (Compare-Object $expected.Name $dlls.Name)) {
         throw 'Installed FFmpeg DLLs do not match the portable payload (at least seven required)'
     }
-    Write-Host "Found $exe and $($dlls.Count) FFmpeg DLLs: $($dlls.Name -join ', ')"
+    foreach ($name in (@('mpc-app.exe') + $dlls.Name)) {
+        $installedHash = (Get-FileHash -LiteralPath (Join-Path $installDir $name)).Hash
+        $stagedHash = (Get-FileHash -LiteralPath (Join-Path $StagePath $name)).Hash
+        if ($installedHash -ne $stagedHash) { throw "Installed file does not match portable payload: $name" }
+    }
+    Write-Host "Found $exe and $($dlls.Count) FFmpeg DLLs: $($dlls.Name -join ', '); all hashes match portable payload"
+
+    $entry = @(Get-MachineUninstallEntry)
+    if ($entry.Count -ne 1) { throw 'Expected exactly one machine-wide Add/Remove Programs entry' }
+    Write-Host "Found machine-wide Add/Remove Programs entry: $($entry[0].DisplayName) $($entry[0].DisplayVersion)"
 
     if (!(Test-Path -LiteralPath $link -PathType Leaf)) { throw "Missing Start Menu shortcut: $link" }
     $target = (New-Object -ComObject WScript.Shell).CreateShortcut($link).TargetPath
@@ -66,8 +82,8 @@ try {
     }
 } finally {
     Invoke-Installer /x msi-uninstall.log
-    if ((Test-Path -LiteralPath $installDir) -or (Test-Path -LiteralPath $link)) {
-        throw 'Uninstall did not remove the installation directory and Start Menu shortcut'
+    if ((Test-Path -LiteralPath $installDir) -or (Test-Path -LiteralPath $link) -or (Get-MachineUninstallEntry)) {
+        throw 'Uninstall did not remove the installation directory, Start Menu shortcut, and ARP entry'
     }
-    Write-Host 'Uninstall removed installation directory and Start Menu shortcut'
+    Write-Host 'Uninstall removed installation directory, Start Menu shortcut, and ARP entry'
 }
