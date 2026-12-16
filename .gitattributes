@@ -1,1 +1,15 @@
 *.sh    eol=lf
+
+# Legacy MPC-HC C++/MFC tree — kept only for reference. The product is the
+# Rust rewrite under rust/. Marking the old tree vendored keeps GitHub's
+# language stats honest (they otherwise report the 2020 C++ fork).
+src/** linguist-vendored
+include/** linguist-vendored
+distrib/** linguist-vendored
+contrib/** linguist-vendored
+lib/** linguist-vendored
+*.iss linguist-vendored
+*.sln linguist-vendored
+*.vcxproj linguist-vendored
+*.rc linguist-vendored
+*.bat linguist-vendored
