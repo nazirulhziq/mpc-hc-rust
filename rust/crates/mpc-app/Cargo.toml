@@ -1,0 +1,19 @@
+[package]
+name = "mpc-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "MPC-HC Rust rewrite — player application (Windows target, runs on Linux with a null audio sink)"
+
+[[bin]]
+name = "mpc-app"
+path = "src/main.rs"
+
+[dependencies]
+mpc-core = { path = "../mpc-core" }
+mpc-clock = { path = "../mpc-clock" }
+mpc-player = { path = "../mpc-player" }
+mpc-media = { path = "../mpc-media" }
+mpc-audio = { path = "../mpc-audio" }
+winit = "0.30"
+softbuffer = "0.4"
