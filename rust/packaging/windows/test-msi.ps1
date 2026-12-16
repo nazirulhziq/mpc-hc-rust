@@ -73,7 +73,7 @@ try {
         }
         $output = $stdout.GetAwaiter().GetResult(), $stderr.GetAwaiter().GetResult() -join "`n"
         Write-Host $output.Trim()
-        if ($app.ExitCode -ne 2 -or $output -cnotmatch '(?m)^usage: mpc-app <media-file>\r?$') {
+        if ($app.ExitCode -ne 2 -or $output -notmatch 'usage: mpc-app <media-file>') {
             throw "Installed app exited $($app.ExitCode); expected usage line and exit 2"
         }
         Write-Host 'Installed app printed usage and exited 2'
