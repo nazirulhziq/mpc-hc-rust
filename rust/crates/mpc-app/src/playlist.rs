@@ -1,0 +1,105 @@
+use std::path::{Path, PathBuf};
+
+use crate::font::{Canvas, GLYPH_WIDTH};
+
+#[derive(Clone, Copy)]
+pub(crate) enum Direction {
+    Next,
+    Previous,
+}
+
+pub(crate) struct Playlist {
+    paths: Vec<PathBuf>,
+    current: usize,
+    pub(crate) visible: bool,
+}
+
+impl Playlist {
+    pub(crate) fn new(paths: Vec<PathBuf>) -> Option<Self> {
+        (!paths.is_empty()).then_some(Self {
+            paths,
+            current: 0,
+            visible: false,
+        })
+    }
+
+    pub(crate) fn path(&self, index: usize) -> &Path {
+        &self.paths[index]
+    }
+
+    pub(crate) fn select(&mut self, index: usize) {
+        self.current = index;
+    }
+
+    pub(crate) fn candidates(&self, direction: Direction) -> impl Iterator<Item = usize> + use<> {
+        let len = self.paths.len();
+        let current = self.current;
+        (1..len.max(2)).map(move |step| match direction {
+            Direction::Next => (current + step) % len,
+            Direction::Previous => (current + len - step) % len,
+        })
+    }
+
+    pub(crate) fn draw(&self, canvas: &mut Canvas<'_>) {
+        if !self.visible {
+            return;
+        }
+        const SCALE: usize = 2;
+        const PAD: usize = 8;
+        const ROW: usize = 22;
+        let width = canvas.width.saturating_sub(PAD * 2).min(480);
+        let count = (canvas.height / 2).saturating_sub(PAD * 3) / ROW;
+        let count = count.min(self.paths.len());
+        if width <= PAD * 2 || count == 0 {
+            return;
+        }
+        let first = (self.current + 1).saturating_sub(count);
+        let max_chars = (width - PAD * 2) / (GLYPH_WIDTH * SCALE);
+        canvas.shade(PAD, PAD, width, PAD * 2 + count * ROW);
+        for i in first..first + count {
+            let y = PAD * 2 + (i - first) * ROW;
+            let path = self.path(i);
+            let name = path
+                .file_name()
+                .unwrap_or(path.as_os_str())
+                .to_string_lossy();
+            let label: String = name.chars().take(max_chars).collect();
+            let color = if i == self.current {
+                canvas.fill(PAD, y, width, ROW, 0x245578);
+                0xffffff
+            } else {
+                0xd8d8d8
+            };
+            canvas.text(PAD * 2, y + 4, &label, SCALE, color);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn playlist_next_and_previous_wrap() {
+        let mut list =
+            Playlist::new(["a.mp4", "b.mp4", "c.mp4"].map(PathBuf::from).to_vec()).unwrap();
+        assert_eq!(
+            list.candidates(Direction::Previous).collect::<Vec<_>>(),
+            [2, 1]
+        );
+        list.select(2);
+        assert_eq!(list.candidates(Direction::Next).collect::<Vec<_>>(), [0, 1]);
+        assert_eq!(list.path(2), Path::new("c.mp4"));
+    }
+
+    #[test]
+    fn single_item_loops_and_empty_playlist_is_rejected() {
+        assert!(Playlist::new(Vec::new()).is_none());
+        let list = Playlist::new(vec!["a.mp4".into()]).unwrap();
+        assert_eq!(list.candidates(Direction::Next).collect::<Vec<_>>(), [0]);
+        assert_eq!(
+            list.candidates(Direction::Previous).collect::<Vec<_>>(),
+            [0]
+        );
+    }
+}
