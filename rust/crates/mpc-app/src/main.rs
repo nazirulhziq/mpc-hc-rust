@@ -444,12 +444,16 @@ impl App {
                 copy
             });
             let rgba = &composited.as_ref().unwrap_or(frame).rgba;
-            for y in 0..dh {
-                let sy = y * sh / dh;
+            buffer.fill(0);
+            // Fit inside the window preserving the video's aspect ratio
+            // (letterbox for wide video, pillarbox for vertical video).
+            let (ox, oy, tw, th) = fit_rect(dw, dh, sw, sh);
+            for y in 0..th {
+                let sy = (y * sh / th).min(sh - 1);
                 let row_src = sy * sw * 4;
-                let row_dst = y * dw;
-                for x in 0..dw {
-                    let sx = x * sw / dw;
+                let row_dst = (oy + y) * dw + ox;
+                for x in 0..tw {
+                    let sx = (x * sw / tw).min(sw - 1);
                     let i = row_src + sx * 4;
                     let (r, g, b) = (rgba[i], rgba[i + 1], rgba[i + 2]);
                     buffer[row_dst + x] = ((r as u32) << 16) | ((g as u32) << 8) | b as u32;
@@ -482,6 +486,18 @@ impl App {
         }
         Ok(())
     }
+}
+
+/// Largest aspect-preserving rectangle (offset x, offset y, width, height) that
+/// fits a `sw`x`sh` video inside a `dw`x`dh` window.
+fn fit_rect(dw: usize, dh: usize, sw: usize, sh: usize) -> (usize, usize, usize, usize) {
+    if sw == 0 || sh == 0 || dw == 0 || dh == 0 {
+        return (0, 0, dw, dh);
+    }
+    let scale = f64::min(dw as f64 / sw as f64, dh as f64 / sh as f64);
+    let tw = ((sw as f64 * scale).round() as usize).clamp(1, dw);
+    let th = ((sh as f64 * scale).round() as usize).clamp(1, dh);
+    ((dw - tw) / 2, (dh - th) / 2, tw, th)
 }
 
 fn build_sink(rate: u32, channels: u16) -> Box<dyn AudioSink> {
@@ -669,5 +685,32 @@ fn main() {
     }
     if app.failed {
         std::process::exit(1);
+    }
+}
+
+#[cfg(test)]
+mod fit_tests {
+    use super::fit_rect;
+
+    #[test]
+    fn wide_video_fills_width_and_letterboxes() {
+        assert_eq!(fit_rect(1280, 720, 1920, 1080), (0, 0, 1280, 720));
+    }
+
+    #[test]
+    fn vertical_video_is_pillarboxed_not_stretched() {
+        let (ox, oy, tw, th) = fit_rect(1280, 720, 1080, 1920);
+        assert_eq!((ox, oy, tw, th), (437, 0, 405, 720));
+    }
+
+    #[test]
+    fn square_video_centres_in_wide_window() {
+        assert_eq!(fit_rect(1280, 720, 500, 500), (280, 0, 720, 720));
+    }
+
+    #[test]
+    fn degenerate_sizes_do_not_panic() {
+        assert_eq!(fit_rect(0, 0, 0, 0), (0, 0, 0, 0));
+        assert_eq!(fit_rect(10, 0, 100, 100), (0, 0, 10, 0));
     }
 }
