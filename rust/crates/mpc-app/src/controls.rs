@@ -111,7 +111,10 @@ impl App {
             return;
         }
         match self.player.stop(now) {
-            Ok(()) => self.reset_output(),
+            Ok(()) => {
+                let position = self.player.position_at(now).as_ms();
+                self.reset_output(position);
+            }
             Err(e) => diagnostic(format_args!("mpc-app: stop failed: {e}")),
         }
         if let Some(sink) = &self.sink {
@@ -130,7 +133,8 @@ impl App {
         match self.player.play(now) {
             Ok(()) => {
                 if was_ended {
-                    self.reset_output();
+                    let position = self.player.position_at(now).as_ms();
+                    self.reset_output(position);
                 }
                 if let Some(sink) = &self.sink {
                     sink.set_paused(self.player.state() != PlayState::Playing);
@@ -219,7 +223,7 @@ impl App {
         self.player = mpc_player::Player::new();
         self.player.set_volume(volume);
         self.player.set_muted(muted);
-        self.reset_output();
+        self.reset_output(0);
         self.video = None;
         self.audio = None;
         if let Some(sink) = &self.sink {
