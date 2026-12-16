@@ -5,8 +5,9 @@
 //! - Pure data path (all platforms, unit tested): [`SampleRing`], the bounded
 //!   interleaved `f32` queue between the decoder and the device callback, and
 //!   [`apply_volume`], the 0..=100 volume/mute gain.
-//! - Device sink (`#[cfg(windows)]`): [`win::CpalSink`] opens the default WASAPI
-//!   output through `cpal` and drains the ring in the audio callback; it fills
+//! - Device sink (`#[cfg(any(windows, target_os = "linux"))]`): [`cpal_sink::CpalSink`] opens the
+//!   default output (WASAPI on Windows, ALSA on Linux) through `cpal` and drains
+//!   the ring in the audio callback; it fills
 //!   silence when the decoder has not produced samples yet.
 //!
 //! The callback never blocks on the decoder: it only takes the ring's mutex for
@@ -184,8 +185,8 @@ impl AudioSink for NullSink {
     }
 }
 
-#[cfg(windows)]
-pub mod win;
+#[cfg(any(windows, target_os = "linux"))]
+pub mod cpal_sink;
 
 #[cfg(test)]
 mod tests {

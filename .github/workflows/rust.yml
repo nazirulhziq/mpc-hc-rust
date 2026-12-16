@@ -29,7 +29,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y ffmpeg libavcodec-dev libavformat-dev libavutil-dev libswscale-dev libswresample-dev libclang-dev pkg-config
+          sudo apt-get install -y ffmpeg libavcodec-dev libavformat-dev libavutil-dev libswscale-dev libswresample-dev libclang-dev pkg-config libasound2-dev
           ffmpeg -version
       - name: Install FFmpeg shared SDK (Windows)
         if: runner.os == 'Windows'

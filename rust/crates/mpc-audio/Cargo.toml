@@ -3,10 +3,10 @@ name = "mpc-audio"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Audio output for the MPC-HC Rust rewrite: sample ring, volume, cpal/WASAPI sink on Windows"
+description = "Audio output for the MPC-HC Rust rewrite: sample ring, volume, cpal sink (WASAPI on Windows, ALSA on Linux)"
 
 [lib]
 path = "src/lib.rs"
 
-[target.'cfg(windows)'.dependencies]
+[target.'cfg(any(windows, target_os = "linux"))'.dependencies]
 cpal = "0.15"

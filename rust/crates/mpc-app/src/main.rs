@@ -1,8 +1,8 @@
 //! MPC-HC Rust rewrite — player application.
 //!
 //! MVP target: a single window that opens a media file, decodes video (FFmpeg
-//! through `mpc-media`), plays its audio (cpal/WASAPI on Windows, null sink
-//! elsewhere) and shows the picture scaled to the window.
+//! through `mpc-media`), plays its audio (cpal: WASAPI on Windows, ALSA on
+//! Linux; null sink elsewhere) and shows the picture scaled to the window.
 //!
 //! Keys: Space play/pause · Left/Right seek ±5 s · Up/Down volume · M mute ·
 //! Q / Esc close.
@@ -339,14 +339,14 @@ impl App {
 }
 
 fn build_sink(rate: u32, channels: u16) -> Box<dyn AudioSink> {
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     {
-        match mpc_audio::win::CpalSink::open(rate, channels, RING_SAMPLES) {
+        match mpc_audio::cpal_sink::CpalSink::open(rate, channels, RING_SAMPLES) {
             Ok(sink) => return Box::new(sink),
             Err(e) => eprintln!("mpc-app: audio device unavailable ({e}); running silent"),
         }
     }
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "linux")))]
     let _ = (rate, channels);
     Box::new(NullSink::new())
 }

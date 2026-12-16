@@ -1,6 +1,6 @@
-//! Windows audio output: default WASAPI endpoint through `cpal`.
+//! Device audio output through `cpal`: WASAPI on Windows, ALSA on Linux.
 //!
-//! Kept deliberately small: f32 output only (WASAPI shared mode mixes in f32),
+//! Kept deliberately small: f32 output only (shared-mode WASAPI mixes in f32),
 //! one stream, one ring. The decoder queues interleaved f32 samples with
 //! [`CpalSink::queue`]; the device callback pops them and fills silence on
 //! underrun.
