@@ -48,7 +48,9 @@ jobs:
         run: |
           set -euo pipefail
           VER="${GITHUB_REF_NAME#v}"
-          case "$VER" in v*|"") VER=0.0.0-dev ;; esac
+          if ! [[ "$VER" =~ ^[0-9] ]]; then
+            VER=$(grep -m1 '^version' Cargo.toml | sed -E 's/.*"([^"]+)".*/\1/')
+          fi
           DIST="$GITHUB_WORKSPACE/dist"
           STAGE="$DIST/mpc-app-linux-x64"
           rm -rf "$STAGE" "$DIST/debroot"
