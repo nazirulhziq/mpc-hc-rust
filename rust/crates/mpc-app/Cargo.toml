@@ -15,5 +15,9 @@ mpc-clock = { path = "../mpc-clock" }
 mpc-player = { path = "../mpc-player" }
 mpc-media = { path = "../mpc-media" }
 mpc-audio = { path = "../mpc-audio" }
+mpc-subtitle = { path = "../mpc-subtitle" }
 winit = "0.30"
 softbuffer = "0.4"
+
+[dev-dependencies]
+tempfile = "3"
