@@ -1,6 +1,6 @@
 # MPC-HC → Rust rewrite (Windows)
 
-Status: **M1 (in progress)** — SRT, WebVTT, and ASS/SSA dialogue parsers have tests.
+Status: **M1 and M2 in progress** — subtitle parser tests and FFmpeg software probing, decoding, and seeking.
 
 Target: a Rust-only Media Player Classic – Home Cinema for **Windows**, replacing the
 C++/Win32/DirectShow implementation in this repository. GPL-2.0-or-later, same as MPC-HC.
@@ -18,6 +18,7 @@ rust/
   Cargo.toml                 workspace
   crates/mpc-core/           shared types (TimeMs, REFERENCE_TIME conversion)
   crates/mpc-subtitle/       subtitle model + parsers (SRT, WebVTT, ASS/SSA dialogue)
+  crates/mpc-media/          FFmpeg probe + software audio/video decode and seek
   crates/…                   added per milestone below
 ```
 
@@ -34,8 +35,20 @@ rust/
 | M6 | Formats & inputs | DVD (libdvdnav/read), Blu-ray (libbluray), HTTP/RTSP, TV tuner | per-format playback tests |
 | M7 | Packaging | MSI installer, file associations, thumbnailer, crash reporter, updater | MSI built in CI, install smoke |
 
-Everything is Windows-only for the app; `mpc-core`/`mpc-subtitle` are OS-agnostic so
-they are unit tested on Linux too.
+The app targets Windows. The core, subtitle, and media crates also run tests on Linux.
+
+## FFmpeg development dependencies
+
+`mpc-media` links dynamically via `ffmpeg-next`. On Ubuntu, install `ffmpeg`,
+`libavcodec-dev`, `libavformat-dev`, `libavutil-dev`, `libswscale-dev`,
+`libswresample-dev`, `pkg-config`, and `libclang-dev`. On Windows, use the pinned
+BtbN shared SDK in `.github/workflows/rust.yml`: point `FFMPEG_DIR` at its root,
+add its `bin` directory to `PATH`, and install LLVM/libclang for bindgen. Run
+`cargo test --workspace` from `rust/`. Media tests generate an MP4 with the CLI;
+CI treats a missing `ffmpeg` executable as a failure.
+
+This crate handles local files and software decode only. Each decoder owns a
+separate demuxer. No hardware decode, audio output, or video presentation yet.
 
 ## Conventions
 

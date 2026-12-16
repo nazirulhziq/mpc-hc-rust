@@ -25,6 +25,30 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
+      - name: Install FFmpeg and Clang (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg libavcodec-dev libavformat-dev libavutil-dev libswscale-dev libswresample-dev libclang-dev pkg-config
+          ffmpeg -version
+      - name: Install FFmpeg shared SDK (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $release = 'autobuild-2026-12-15-12-47'
+          $asset = 'ffmpeg-n8.1.4-24-ge1b5b997de-win64-gpl-shared-8.1'
+          $zip = Join-Path $env:RUNNER_TEMP "$asset.zip"
+          $root = Join-Path $env:RUNNER_TEMP 'ffmpeg-sdk'
+          Invoke-WebRequest "https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/$release/$asset.zip" -OutFile $zip
+          $sha = 'd8b20f81268f7ed810ad0a881e11930594f7a8e235ad3a3ca59bde4d2d5d1b8c'
+          if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne $sha) { throw 'FFmpeg archive checksum mismatch' }
+          Expand-Archive $zip -DestinationPath $root
+          $sdk = Join-Path $root $asset
+          $bin = Join-Path $sdk 'bin'
+          "FFMPEG_DIR=$sdk" >> $env:GITHUB_ENV
+          "LIBCLANG_PATH=$env:ProgramFiles\LLVM\bin" >> $env:GITHUB_ENV
+          $bin >> $env:GITHUB_PATH
+          & (Join-Path $bin 'ffmpeg.exe') -version
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: rust
