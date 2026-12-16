@@ -14,6 +14,7 @@
 //! `mpc-player` state machine, pulls decoded audio into a `SampleRing` that the
 //! audio callback drains, and advances video frames up to the clock position.
 
+mod audio;
 mod chrome;
 mod controls;
 mod diagnostics;
@@ -33,10 +34,12 @@ use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use mpc_audio::{apply_volume, AudioSink, NullSink, SampleRing};
+use mpc_audio::{AudioSink, Converter, NullSink, SampleRing};
 use mpc_core::TimeMs;
-use mpc_media::{AudioDecoder, StreamKind, VideoDecoder, VideoFrame, UNKNOWN_PTS_MS};
+use mpc_media::{AudioDecoder, AudioFrame, StreamKind, VideoDecoder, VideoFrame, UNKNOWN_PTS_MS};
 use mpc_player::{MediaSource, PlayState, Player, PlayerError};
+
+use audio::{pump_ring_into_sink, AudioPacer, PaceAction, StreamFormat};
 
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
@@ -70,6 +73,7 @@ struct Source {
     duration: Option<TimeMs>,
     video: Option<Rc<RefCell<VideoDecoder>>>,
     audio: Option<Rc<RefCell<AudioDecoder>>>,
+    audio_format: Option<StreamFormat>,
 }
 
 impl MediaSource for Source {
@@ -109,6 +113,10 @@ struct App {
     subtitles: sidecars::Sidecars,
 
     sink: Option<Box<dyn AudioSink>>,
+    sink_target: Option<StreamFormat>,
+    audio_format: Option<StreamFormat>,
+    resampler: Converter,
+    pacer: AudioPacer,
     ring: Arc<Mutex<SampleRing>>,
     volume: Arc<AtomicI32>,
     muted: Arc<AtomicI32>,
@@ -123,6 +131,7 @@ struct App {
     exit_requested: bool,
     last_title: Instant,
     drain: Vec<f32>,
+    scaled: Vec<f32>,
 }
 
 impl Source {
@@ -138,6 +147,15 @@ impl Source {
             .iter()
             .find(|s| s.kind == StreamKind::Audio)
             .map(|s| s.index);
+        let audio_format = info
+            .streams
+            .iter()
+            .find(|s| s.kind == StreamKind::Audio)
+            .and_then(|s| {
+                let rate = s.sample_rate?;
+                let channels = s.channels?;
+                (rate > 0 && channels > 0).then(|| StreamFormat::new(rate, channels))
+            });
 
         let video = match video_idx {
             Some(i) => Some(Rc::new(RefCell::new(VideoDecoder::open(path, i)?))),
@@ -152,6 +170,7 @@ impl Source {
             duration: info.duration,
             video,
             audio,
+            audio_format,
         })
     }
 }
@@ -173,6 +192,10 @@ impl App {
             last_pts: 0,
             subtitles: sidecars::Sidecars::default(),
             sink: None,
+            sink_target: None,
+            audio_format: None,
+            resampler: Converter::new(48_000, 2, 48_000, 2),
+            pacer: AudioPacer::new(),
             ring: Arc::new(Mutex::new(SampleRing::new(RING_SAMPLES))),
             volume: Arc::new(AtomicI32::new(100)),
             muted: Arc::new(AtomicI32::new(0)),
@@ -186,6 +209,7 @@ impl App {
             exit_requested: false,
             last_title: Instant::now() - Duration::from_secs(5),
             drain: vec![0.0; 4096],
+            scaled: vec![0.0; 4096],
         }
     }
 
@@ -213,17 +237,24 @@ impl App {
             .transpose()
             .map_err(failed)?
             .flatten();
-        self.reset_output();
+        self.reset_output(0);
         self.pending = video;
         if source.audio.is_some() {
-            let sink = self.sink.get_or_insert_with(|| build_sink(48_000, 2));
-            sink.set_paused(false);
-            if let Some(frame) = audio {
-                self.ring
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .push(&frame.samples);
+            let stream_format = audio
+                .as_ref()
+                .map(|f| StreamFormat::new(f.sample_rate, f.channels))
+                .or(source.audio_format)
+                .unwrap_or(StreamFormat::new(48_000, 2));
+            self.configure_audio_output(Some(stream_format));
+            if let Some(sink) = &self.sink {
+                sink.set_paused(false);
             }
+            match audio {
+                Some(frame) => self.pacer.push_frame(frame),
+                None => self.pacer.mark_eof(),
+            }
+        } else {
+            self.configure_audio_output(None);
         }
         self.video.clone_from(&source.video);
         self.audio.clone_from(&source.audio);
@@ -286,18 +317,55 @@ impl App {
     pub(crate) fn seek_to(&mut self, target: TimeMs, now: i64) {
         match self.player.seek(target, now) {
             Ok(()) => {
-                self.reset_output();
-                self.last_pts = self.player.position_at(now).as_ms();
+                let position = self.player.position_at(now).as_ms();
+                self.reset_output(position);
+                self.last_pts = position;
             }
             Err(e) => diagnostic(format_args!("mpc-app: seek failed: {e}")),
         }
     }
 
-    pub(crate) fn reset_output(&mut self) {
+    /// Open (or rebuild) the device sink for the stream format and point the
+    /// resampler at the chosen device format. With no audio stream the sink is
+    /// closed and nothing is opened.
+    fn configure_audio_output(&mut self, stream: Option<StreamFormat>) {
+        let Some(stream) = stream else {
+            self.sink = None;
+            self.sink_target = None;
+            self.audio_format = None;
+            self.resampler = Converter::new(48_000, 2, 48_000, 2);
+            self.ring = Arc::new(Mutex::new(SampleRing::new(RING_SAMPLES)));
+            return;
+        };
+        let reuse = self.sink.is_some() && self.audio_format == Some(stream);
+        if !reuse {
+            let (sink, target) = build_sink(stream.sample_rate, stream.channels);
+            diagnostic(format_args!("audio sink: {}", target.description));
+            let capacity =
+                (target.sample_rate as usize * usize::from(target.channels) * 2).max(4096);
+            self.sink = Some(sink);
+            self.sink_target = Some(StreamFormat::new(target.sample_rate, target.channels));
+            self.audio_format = Some(stream);
+            self.ring = Arc::new(Mutex::new(SampleRing::new(capacity)));
+        }
+        let target = self.sink_target.unwrap_or(stream);
+        self.resampler = Converter::new(
+            stream.sample_rate,
+            stream.channels,
+            target.sample_rate,
+            target.channels,
+        );
+    }
+
+    /// Clear both rings and audio conversion state, re-arm the pacer at
+    /// `position_ms` so decoding refills from `position - 50 ms`.
+    fn reset_output(&mut self, position_ms: i64) {
         if let Some(sink) = &self.sink {
             sink.clear();
         }
         self.ring.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        self.resampler.reset();
+        self.pacer.seek(position_ms);
         self.pending = None;
         self.current = None;
         self.last_pts = 0;
@@ -341,59 +409,67 @@ impl App {
         presented
     }
 
-    /// Decode audio frames into the ring whenever the device has drained it.
-    fn pump_audio_decode(&mut self) {
+    /// Decode audio frames paced by the playback clock, converting them to
+    /// the sink's device format and queueing them in the app ring.
+    fn pump_audio_decode(&mut self, position_ms: i64) {
         if self.player.state() != PlayState::Playing {
             return;
         }
         let Some(audio) = self.audio.clone() else {
             return;
         };
-        for _ in 0..8 {
-            let space = {
+        for _ in 0..64 {
+            let has_space = {
                 let ring = self.ring.lock().unwrap_or_else(|e| e.into_inner());
                 ring.space() > ring.capacity() / 2
             };
-            if !space {
-                break;
-            }
-            match audio.borrow_mut().next_frame() {
-                Ok(Some(frame)) => {
-                    let mut ring = self.ring.lock().unwrap_or_else(|e| e.into_inner());
-                    let _ = ring.push(&frame.samples);
-                }
-                Ok(None) => break,
-                Err(e) => {
-                    diagnostic(format_args!("mpc-app: audio decode failed: {e}"));
-                    break;
-                }
+            match self.pacer.step(position_ms, has_space) {
+                PaceAction::Emit(frame) => self.queue_decoded_audio(frame),
+                PaceAction::Decode => match audio.borrow_mut().next_frame() {
+                    Ok(Some(frame)) => self.pacer.push_frame(frame),
+                    Ok(None) => self.pacer.mark_eof(),
+                    Err(e) => {
+                        diagnostic(format_args!("mpc-app: audio decode failed: {e}"));
+                        self.pacer.mark_eof();
+                    }
+                },
+                PaceAction::Wait | PaceAction::Eof => break,
             }
         }
     }
 
+    fn queue_decoded_audio(&mut self, frame: AudioFrame) {
+        let converted = self.resampler.process(&frame.samples);
+        if converted.is_empty() {
+            return;
+        }
+        let mut ring = self.ring.lock().unwrap_or_else(|e| e.into_inner());
+        let accepted = ring.push(&converted);
+        if accepted < converted.len() {
+            diagnostic(format_args!(
+                "mpc-app: audio ring overflow ({} of {} samples accepted)",
+                accepted,
+                converted.len()
+            ));
+        }
+    }
+
     /// Move decoded audio from the ring into the device sink with the current
-    /// volume/mute applied.
+    /// volume/mute applied. Lossless: a partial sink accept leaves the unsent
+    /// tail at the front of the ring for the next pump.
     fn pump_audio(&mut self) {
         let Some(sink) = &self.sink else { return };
-        loop {
-            let n = {
-                let mut ring = self.ring.lock().unwrap_or_else(|e| e.into_inner());
-                ring.pop_into(&mut self.drain)
-            };
-            if n == 0 {
-                break;
-            }
-            let vol = self.volume.load(Ordering::Relaxed);
-            let muted = self.muted.load(Ordering::Relaxed) != 0;
-            apply_volume(&mut self.drain[..n], vol, muted);
-            let accepted = sink.queue(&self.drain[..n]);
-            if accepted < n {
-                break;
-            }
-            if n < self.drain.len() {
-                break;
-            }
-        }
+        let vol = self.volume.load(Ordering::Relaxed);
+        let muted = self.muted.load(Ordering::Relaxed) != 0;
+        let mut ring = self.ring.lock().unwrap_or_else(|e| e.into_inner());
+        pump_ring_into_sink(
+            &mut ring,
+            sink.as_ref(),
+            &mut self.drain,
+            &mut self.scaled,
+            vol,
+            muted,
+        );
     }
 
     fn update_title(&mut self, now: i64) -> Option<String> {
@@ -539,11 +615,27 @@ fn fit_rect(dw: usize, dh: usize, sw: usize, sh: usize) -> (usize, usize, usize,
     ((dw - tw) / 2, (dh - th) / 2, tw, th)
 }
 
-fn build_sink(rate: u32, channels: u16) -> Box<dyn AudioSink> {
+/// What the sink was opened with; `description` is logged verbatim, e.g.
+/// `48000 Hz, 2 ch, f32`.
+struct SinkTarget {
+    sample_rate: u32,
+    channels: u16,
+    description: String,
+}
+
+fn build_sink(rate: u32, channels: u16) -> (Box<dyn AudioSink>, SinkTarget) {
     #[cfg(any(windows, target_os = "linux"))]
     {
-        match mpc_audio::cpal_sink::CpalSink::open(rate, channels, RING_SAMPLES) {
-            Ok(sink) => return Box::new(sink),
+        match mpc_audio::cpal_sink::CpalSink::open(rate, channels) {
+            Ok(sink) => {
+                let config = sink.config();
+                let target = SinkTarget {
+                    sample_rate: config.sample_rate,
+                    channels: config.channels,
+                    description: config.to_string(),
+                };
+                return (Box::new(sink), target);
+            }
             Err(e) => diagnostic(format_args!(
                 "mpc-app: audio device unavailable ({e}); running silent"
             )),
@@ -551,7 +643,14 @@ fn build_sink(rate: u32, channels: u16) -> Box<dyn AudioSink> {
     }
     #[cfg(not(any(windows, target_os = "linux")))]
     let _ = (rate, channels);
-    Box::new(NullSink::new())
+    (
+        Box::new(NullSink::new()),
+        SinkTarget {
+            sample_rate: rate,
+            channels,
+            description: format!("{rate} Hz, {channels} ch, null"),
+        },
+    )
 }
 
 impl ApplicationHandler for App {
@@ -697,7 +796,7 @@ impl ApplicationHandler for App {
         }
         let now = now_ms();
         let pos = self.player.position_at(now).as_ms();
-        self.pump_audio_decode();
+        self.pump_audio_decode(pos);
         self.pump_audio();
         let subtitle_changed = self.subtitles.update(pos);
         if self.advance_video(pos) || subtitle_changed || self.osd.needs_redraw(now) {

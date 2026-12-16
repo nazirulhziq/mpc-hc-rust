@@ -92,7 +92,8 @@ impl App {
         match self.player.toggle(now) {
             Ok(()) => {
                 if was_ended {
-                    self.reset_output();
+                    let position = self.player.position_at(now).as_ms();
+                    self.reset_output(position);
                 }
                 if let Some(sink) = &self.sink {
                     sink.set_paused(self.player.state() != PlayState::Playing);
