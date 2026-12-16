@@ -1,0 +1,13 @@
+[package]
+name = "mpc-player"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Playback state machine for the MPC-HC Rust rewrite: open/play/pause/seek/rate over mpc-clock"
+
+[dependencies]
+mpc-clock = { path = "../mpc-clock" }
+mpc-core = { path = "../mpc-core" }
+
+[lib]
+path = "src/lib.rs"
