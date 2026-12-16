@@ -8,20 +8,24 @@ use winit::window::Fullscreen;
 
 use crate::osd::{fraction_to_ms, MouseAction, SeekBar};
 use crate::playlist::Direction;
-use crate::{now_ms, App, Source, VOLUME_STEP};
+use crate::{diagnostic, now_ms, App, VOLUME_STEP};
 
 impl App {
     pub(super) fn toggle_playback(&mut self, now: i64) {
+        if self.player.state() == PlayState::Empty {
+            return;
+        }
         let was_ended = self.player.state() == PlayState::Ended;
         match self.player.toggle(now) {
             Ok(()) => {
                 if was_ended {
                     self.reset_output();
                 }
-                self.sink
-                    .set_paused(self.player.state() != PlayState::Playing);
+                if let Some(sink) = &self.sink {
+                    sink.set_paused(self.player.state() != PlayState::Playing);
+                }
             }
-            Err(e) => eprintln!("mpc-app: play/pause failed: {e}"),
+            Err(e) => diagnostic(format_args!("mpc-app: play/pause failed: {e}")),
         }
     }
 
@@ -43,26 +47,36 @@ impl App {
     pub(super) fn switch_track(&mut self, direction: Direction) {
         for i in self.playlist.candidates(direction) {
             let path = self.playlist.path(i).to_path_buf();
-            match Source::open(&path) {
-                Ok(source) => {
-                    self.name = path
-                        .file_name()
-                        .unwrap_or(path.as_os_str())
-                        .to_string_lossy()
-                        .into_owned();
-                    self.video.clone_from(&source.video);
-                    self.audio.clone_from(&source.audio);
-                    self.reset_output();
-                    self.subtitles = crate::sidecars::Sidecars::new(&path);
-                    self.player.open(source, now_ms());
-                    self.sink.set_paused(false);
+            match self.open_track(&path) {
+                Ok(()) => {
                     self.playlist.select(i);
-                    self.osd.cancel_pointer();
-                    self.request_redraw();
                     return;
                 }
-                Err(e) => eprintln!("mpc-app: {}: {e}", path.display()),
+                Err(e) => diagnostic(format_args!("mpc-app: {e}")),
             }
+        }
+    }
+
+    #[cfg(any(windows, target_os = "linux"))]
+    pub(super) fn pick_files(&mut self) {
+        let Some(window) = self.window.clone() else {
+            return;
+        };
+        let was_playing = self.player.state() == PlayState::Playing;
+        if was_playing {
+            self.toggle_playback(now_ms());
+        }
+        if let Some(paths) = rfd::FileDialog::new()
+            .set_title("Open media files")
+            .set_parent(window.as_ref())
+            .pick_files()
+        {
+            if let Err(e) = self.open_files(paths) {
+                crate::report_error(format_args!("{e}"));
+            }
+        }
+        if was_playing && self.player.state() == PlayState::Paused {
+            self.toggle_playback(now_ms());
         }
     }
 

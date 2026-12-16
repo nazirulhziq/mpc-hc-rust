@@ -49,6 +49,11 @@ jobs:
             -c:v mpeg4 -c:a aac /tmp/clip.mp4
           timeout 30s xvfb-run -a -s '-screen 0 1280x720x24' \
             bash rust/scripts/linux-smoke.sh /tmp/clip.mp4 /tmp/shot.png /tmp/mpc-app.log
+      - name: Open and close the idle window under Xvfb
+        shell: bash
+        run: |
+          timeout 30s xvfb-run -a -s '-screen 0 1280x720x24' \
+            bash rust/scripts/linux-smoke.sh --idle /tmp/idle.png /tmp/mpc-app-idle.log
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -56,3 +61,5 @@ jobs:
           path: |
             /tmp/shot.png
             /tmp/mpc-app.log
+            /tmp/idle.png
+            /tmp/mpc-app-idle.log

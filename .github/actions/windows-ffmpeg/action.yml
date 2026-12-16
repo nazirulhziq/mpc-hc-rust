@@ -1,0 +1,20 @@
+name: Install Windows FFmpeg SDK
+description: Install the pinned x64 shared SDK and configure libclang
+runs:
+  using: composite
+  steps:
+    - name: Install FFmpeg shared SDK (Windows)
+      shell: pwsh
+      run: |
+        $release = 'autobuild-2026-12-15-12-47'
+        $asset = 'ffmpeg-n8.1.4-24-ge1b5b997de-win64-gpl-shared-8.1'
+        $zip = Join-Path $env:RUNNER_TEMP "$asset.zip"
+        $root = Join-Path $env:RUNNER_TEMP 'ffmpeg-sdk'
+        Invoke-WebRequest "https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/$release/$asset.zip" -OutFile $zip
+        $sha = 'd8b20f81268f7ed810ad0a881e11930594f7a8e235ad3a3ca59bde4d2d5d1b8c'
+        if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne $sha) { throw 'FFmpeg archive checksum mismatch' }
+        Expand-Archive $zip -DestinationPath $root
+        $sdk = Join-Path $root $asset
+        "FFMPEG_DIR=$sdk" >> $env:GITHUB_ENV
+        "LIBCLANG_PATH=$env:ProgramFiles\LLVM\bin" >> $env:GITHUB_ENV
+        (Join-Path $sdk 'bin') >> $env:GITHUB_PATH

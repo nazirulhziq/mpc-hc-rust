@@ -56,6 +56,7 @@ try {
     if ($target -ne $exe) { throw "Wrong Start Menu shortcut target: $target" }
     Write-Host "Common Start Menu shortcut points to $target"
 
+<<<<<<< HEAD
     $start = [Diagnostics.ProcessStartInfo]::new($exe)
     $start.WorkingDirectory = $installDir
     $start.UseShellExecute = $false
@@ -80,6 +81,9 @@ try {
     } finally {
         $app.Dispose()
     }
+=======
+    & (Join-Path $PSScriptRoot 'smoke-launch.ps1') -Exe $exe -Installed
+>>>>>>> origin/rust/m4-winui
 } finally {
     Invoke-Installer /x msi-uninstall.log
     if ((Test-Path -LiteralPath $installDir) -or (Test-Path -LiteralPath $link) -or (Get-MachineUninstallEntry)) {

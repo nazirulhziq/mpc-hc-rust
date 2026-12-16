@@ -44,6 +44,16 @@ the `.deb` and checks playback under Xvfb on both Ubuntu bases. See
 dependencies, and keyboard controls. Playback controls are keyboard-only;
 the app does not render subtitles yet.
 
+## Launching the player
+
+Start `mpc-app` with no arguments to open the idle window. Drop files onto it,
+press **O** to pick files, or pass paths on the command line. Multiple paths form
+a playlist. Linux uses the desktop file chooser portal (with a Zenity fallback).
+On Linux, drag and drop works on X11/XWayland. On native Wayland, press **O**
+or run `env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET mpc-app` to use XWayland.
+On Windows, release builds open without a console. Startup failures show a
+message box and are logged to `%LOCALAPPDATA%\mpc-app\mpc-app.log`.
+
 ## FFmpeg development dependencies
 
 `mpc-media` links dynamically via `ffmpeg-next`. On Ubuntu, install `ffmpeg`,

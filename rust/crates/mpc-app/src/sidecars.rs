@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 
 use mpc_subtitle::{cues_at, parse_ass, parse_srt, parse_vtt, Cue};
 
+#[derive(Default)]
 pub(crate) struct Sidecars {
     files: Vec<PathBuf>,
     selected: usize,
@@ -21,11 +22,8 @@ impl Sidecars {
             .collect();
         let mut tracks = Self {
             files,
-            selected: 0,
             enabled: true,
-            cues: None,
-            text: String::new(),
-            next_text: String::new(),
+            ..Self::default()
         };
         tracks.reload();
         tracks
@@ -84,7 +82,10 @@ impl Sidecars {
         self.cues = self.file().and_then(|path| match read_cues(path) {
             Ok(cues) => Some(cues),
             Err(err) => {
-                eprintln!("mpc-app: could not load subtitle {}: {err}", path.display());
+                crate::diagnostics::write(format_args!(
+                    "mpc-app: could not load subtitle {}: {err}",
+                    path.display()
+                ));
                 None
             }
         });

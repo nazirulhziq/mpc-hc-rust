@@ -1,3 +1,5 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 //! MPC-HC Rust rewrite — player application.
 //!
 //! A single window that opens a media playlist, decodes video (FFmpeg
@@ -6,14 +8,16 @@
 //!
 //! Keys: Space play/pause · Left/Right seek ±5 s · Up/Down volume · M mute ·
 //! V toggle subtitles · C cycle sidecars · F fullscreen · N/P next/previous ·
-//! L playlist · Q/Esc close.
+//! L playlist · O open files · Q/Esc close.
 //!
 //! Everything runs on the UI thread: the winit event loop ticks the
 //! `mpc-player` state machine, pulls decoded audio into a `SampleRing` that the
 //! audio callback drains, and advances video frames up to the clock position.
 
 mod controls;
+mod diagnostics;
 mod font;
+mod idle;
 mod osd;
 mod playlist;
 
@@ -40,6 +44,7 @@ use winit::window::{Window, WindowId};
 mod sidecars;
 mod subtitle_render;
 
+use diagnostics::{report_error, write as diagnostic};
 use font::Canvas;
 use osd::Osd;
 use playlist::{Direction, Playlist};
@@ -47,6 +52,7 @@ use playlist::{Direction, Playlist};
 const SEEK_STEP_MS: i64 = 5_000;
 const VOLUME_STEP: i32 = 5;
 const RING_SAMPLES: usize = 48_000 * 2 * 2; // ~2 s of 48 kHz stereo
+const TITLE: &str = "MPC-HC Rust";
 
 fn now_ms() -> i64 {
     static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
@@ -85,6 +91,9 @@ struct App {
     window: Option<Arc<Window>>,
     context: Option<softbuffer::Context<Arc<Window>>>,
     surface: Option<softbuffer::Surface<Arc<Window>, Arc<Window>>>,
+    failed: bool,
+    window_ready: bool,
+    presented_video: bool,
 
     player: Player<Source>,
     video: Option<Rc<RefCell<VideoDecoder>>>,
@@ -94,13 +103,14 @@ struct App {
     last_pts: i64,
     subtitles: sidecars::Sidecars,
 
-    sink: Box<dyn AudioSink>,
+    sink: Option<Box<dyn AudioSink>>,
     ring: Arc<Mutex<SampleRing>>,
     volume: Arc<AtomicI32>,
     muted: Arc<AtomicI32>,
 
     name: String,
     playlist: Playlist,
+    dropped: Vec<PathBuf>,
     osd: Osd,
     last_title: Instant,
     drain: Vec<f32>,
@@ -138,50 +148,118 @@ impl Source {
 }
 
 impl App {
-    fn new(playlist: Playlist) -> Result<Self, mpc_media::MediaError> {
-        let path = playlist.path(0);
-        let source = Source::open(path)?;
-        let video = source.video.clone();
-        let audio = source.audio.clone();
-        let ring = Arc::new(Mutex::new(SampleRing::new(RING_SAMPLES)));
-        let volume = Arc::new(AtomicI32::new(100));
-        let muted = Arc::new(AtomicI32::new(0));
-
-        let sink = build_sink(48_000, 2);
-
-        let mut player = Player::new();
-        let subtitles = sidecars::Sidecars::new(path);
-        player.open(source, now_ms());
-
-        let name = path
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_else(|| path.to_string_lossy().into_owned());
-
-        Ok(App {
+    fn new() -> Self {
+        Self {
             window: None,
             context: None,
             surface: None,
-            player,
-            video,
-            audio,
+            failed: false,
+            window_ready: false,
+            presented_video: false,
+            player: Player::new(),
+            video: None,
+            audio: None,
             pending: None,
             current: None,
             last_pts: 0,
-            subtitles,
-            sink,
-            ring,
-            volume,
-            muted,
-            name,
-            playlist,
+            subtitles: sidecars::Sidecars::default(),
+            sink: None,
+            ring: Arc::new(Mutex::new(SampleRing::new(RING_SAMPLES))),
+            volume: Arc::new(AtomicI32::new(100)),
+            muted: Arc::new(AtomicI32::new(0)),
+            name: String::new(),
+            playlist: Playlist::default(),
+            dropped: Vec::new(),
             osd: Osd::default(),
             last_title: Instant::now() - Duration::from_secs(5),
             drain: vec![0.0; 4096],
-        })
+        }
+    }
+
+    fn open_track(&mut self, path: &Path) -> Result<(), String> {
+        if !path.is_file() {
+            return Err(format!("no such file: {}", path.display()));
+        }
+        let failed = |e| format!("could not open {}: {e}", path.display());
+        let source = Source::open(path).map_err(failed)?;
+        if source.video.is_none() && source.audio.is_none() {
+            return Err(format!("{} has no audio or video stream", path.display()));
+        }
+        // Detect initial decode failures before replacing the current track.
+        let video = source
+            .video
+            .as_ref()
+            .map(|v| v.borrow_mut().next_frame())
+            .transpose()
+            .map_err(failed)?
+            .flatten();
+        let audio = source
+            .audio
+            .as_ref()
+            .map(|a| a.borrow_mut().next_frame())
+            .transpose()
+            .map_err(failed)?
+            .flatten();
+        self.reset_output();
+        self.pending = video;
+        if source.audio.is_some() {
+            let sink = self.sink.get_or_insert_with(|| build_sink(48_000, 2));
+            sink.set_paused(false);
+            if let Some(frame) = audio {
+                self.ring
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .push(&frame.samples);
+            }
+        }
+        self.video.clone_from(&source.video);
+        self.audio.clone_from(&source.audio);
+        self.name = path
+            .file_name()
+            .unwrap_or(path.as_os_str())
+            .to_string_lossy()
+            .into_owned();
+        self.subtitles = sidecars::Sidecars::new(path);
+        self.player.open(source, now_ms());
+        self.osd.cancel_pointer();
+        self.osd.reveal(now_ms());
+        self.last_title = Instant::now() - Duration::from_secs(1);
+        self.request_redraw();
+        Ok(())
+    }
+
+    fn open_files(&mut self, paths: Vec<PathBuf>) -> Result<(), String> {
+        let mut first_error = None;
+        for (index, path) in paths.iter().enumerate() {
+            match self.open_track(path) {
+                Ok(()) => {
+                    let visible = self.playlist.visible;
+                    self.playlist = Playlist::new(paths);
+                    self.playlist.select(index);
+                    self.playlist.visible = visible;
+                    return Ok(());
+                }
+                Err(e) => {
+                    if paths.len() > 1 {
+                        diagnostic(format_args!("mpc-app: {e}"));
+                    }
+                    first_error.get_or_insert(e);
+                }
+            }
+        }
+        first_error.map_or(Ok(()), Err)
+    }
+
+    fn fail(&mut self, event_loop: &ActiveEventLoop, message: std::fmt::Arguments<'_>) {
+        self.failed = true;
+        report_error(message);
+        event_loop.exit();
     }
 
     fn seek_relative(&mut self, delta_ms: i64) {
+        if self.player.state() == PlayState::Empty {
+            return;
+        }
         let now = now_ms();
         let target = self
             .player
@@ -197,12 +275,14 @@ impl App {
                 self.reset_output();
                 self.last_pts = self.player.position_at(now).as_ms();
             }
-            Err(e) => eprintln!("mpc-app: seek failed: {e}"),
+            Err(e) => diagnostic(format_args!("mpc-app: seek failed: {e}")),
         }
     }
 
     fn reset_output(&mut self) {
-        self.sink.clear();
+        if let Some(sink) = &self.sink {
+            sink.clear();
+        }
         self.ring.lock().unwrap_or_else(|e| e.into_inner()).clear();
         self.pending = None;
         self.current = None;
@@ -221,7 +301,7 @@ impl App {
                     Ok(Some(frame)) => self.pending = Some(frame),
                     Ok(None) => break,
                     Err(e) => {
-                        eprintln!("mpc-app: video decode failed: {e}");
+                        diagnostic(format_args!("mpc-app: video decode failed: {e}"));
                         break;
                     }
                 }
@@ -270,7 +350,7 @@ impl App {
                 }
                 Ok(None) => break,
                 Err(e) => {
-                    eprintln!("mpc-app: audio decode failed: {e}");
+                    diagnostic(format_args!("mpc-app: audio decode failed: {e}"));
                     break;
                 }
             }
@@ -280,6 +360,7 @@ impl App {
     /// Move decoded audio from the ring into the device sink with the current
     /// volume/mute applied.
     fn pump_audio(&mut self) {
+        let Some(sink) = &self.sink else { return };
         loop {
             let n = {
                 let mut ring = self.ring.lock().unwrap_or_else(|e| e.into_inner());
@@ -291,7 +372,7 @@ impl App {
             let vol = self.volume.load(Ordering::Relaxed);
             let muted = self.muted.load(Ordering::Relaxed) != 0;
             apply_volume(&mut self.drain[..n], vol, muted);
-            let accepted = self.sink.queue(&self.drain[..n]);
+            let accepted = sink.queue(&self.drain[..n]);
             if accepted < n {
                 break;
             }
@@ -335,31 +416,24 @@ impl App {
         ))
     }
 
-    fn present(&mut self) {
+    fn present(&mut self) -> Result<(), softbuffer::SoftBufferError> {
         let (Some(window), Some(surface)) = (&self.window, &mut self.surface) else {
-            return;
+            return Ok(());
         };
         let _ = self.context.as_ref();
         let size = window.inner_size();
-        if size.width == 0 || size.height == 0 {
-            return;
-        }
         let (Some(w), Some(h)) = (NonZeroU32::new(size.width), NonZeroU32::new(size.height)) else {
-            return;
+            return Ok(());
         };
-        if surface.resize(w, h).is_err() {
-            return;
-        }
-        let Ok(mut buffer) = surface.buffer_mut() else {
-            return;
-        };
+        surface.resize(w, h)?;
+        let mut buffer = surface.buffer_mut()?;
         let dw = size.width as usize;
         let dh = size.height as usize;
-        if let Some(frame) = self
+        let frame = self
             .current
             .as_ref()
-            .filter(|f| f.width != 0 && f.height != 0)
-        {
+            .filter(|f| f.width != 0 && f.height != 0);
+        if let Some(frame) = frame {
             let sw = frame.width as usize;
             let sh = frame.height as usize;
             // Keep the decoded frame pristine so cue changes also work on held frames.
@@ -386,14 +460,27 @@ impl App {
         }
         let now = now_ms();
         let mut canvas = Canvas::new(&mut buffer, dw, dh);
-        self.playlist.draw(&mut canvas);
-        self.osd.draw(
-            &mut canvas,
-            now,
-            self.player.position_at(now).as_ms(),
-            self.player.duration().map(TimeMs::as_ms),
-        );
-        let _ = buffer.present();
+        if self.player.state() == PlayState::Empty {
+            idle::draw(&mut canvas, window);
+        } else {
+            self.playlist.draw(&mut canvas);
+            self.osd.draw(
+                &mut canvas,
+                now,
+                self.player.position_at(now).as_ms(),
+                self.player.duration().map(TimeMs::as_ms),
+            );
+        }
+        buffer.present()?;
+        if !self.window_ready {
+            self.window_ready = true;
+            diagnostic(format_args!("window ready"));
+        }
+        if frame.is_some() && !self.presented_video {
+            self.presented_video = true;
+            diagnostic(format_args!("first video frame presented"));
+        }
+        Ok(())
     }
 }
 
@@ -402,7 +489,9 @@ fn build_sink(rate: u32, channels: u16) -> Box<dyn AudioSink> {
     {
         match mpc_audio::cpal_sink::CpalSink::open(rate, channels, RING_SAMPLES) {
             Ok(sink) => return Box::new(sink),
-            Err(e) => eprintln!("mpc-app: audio device unavailable ({e}); running silent"),
+            Err(e) => diagnostic(format_args!(
+                "mpc-app: audio device unavailable ({e}); running silent"
+            )),
         }
     }
     #[cfg(not(any(windows, target_os = "linux")))]
@@ -416,29 +505,34 @@ impl ApplicationHandler for App {
             return;
         }
         let attrs = Window::default_attributes()
-            .with_title("MPC-HC Rust")
+            .with_title(TITLE)
+            .with_window_icon(Some(idle::icon()))
+            .with_min_inner_size(LogicalSize::new(280.0, 120.0))
             .with_inner_size(LogicalSize::new(1280.0, 720.0));
         let window = match event_loop.create_window(attrs) {
             Ok(w) => Arc::new(w),
             Err(e) => {
-                eprintln!("mpc-app: could not create window: {e}");
-                event_loop.exit();
+                self.fail(event_loop, format_args!("could not create window: {e}"));
                 return;
             }
         };
         let context = match softbuffer::Context::new(window.clone()) {
             Ok(c) => c,
             Err(e) => {
-                eprintln!("mpc-app: could not create the present context: {e}");
-                event_loop.exit();
+                self.fail(
+                    event_loop,
+                    format_args!("could not create the present context: {e}"),
+                );
                 return;
             }
         };
         let surface = match softbuffer::Surface::new(&context, window.clone()) {
             Ok(s) => s,
             Err(e) => {
-                eprintln!("mpc-app: could not create the present surface: {e}");
-                event_loop.exit();
+                self.fail(
+                    event_loop,
+                    format_args!("could not create the present surface: {e}"),
+                );
                 return;
             }
         };
@@ -458,6 +552,8 @@ impl ApplicationHandler for App {
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
             WindowEvent::Resized(_) => self.request_redraw(),
+            // Winit delivers one event per file in a single drop. Open the batch together.
+            WindowEvent::DroppedFile(path) => self.dropped.push(path),
             WindowEvent::KeyboardInput {
                 event:
                     KeyEvent {
@@ -484,6 +580,8 @@ impl ApplicationHandler for App {
                     KeyCode::KeyN => self.switch_track(Direction::Next),
                     KeyCode::KeyP => self.switch_track(Direction::Previous),
                     KeyCode::KeyL => self.playlist.visible = !self.playlist.visible,
+                    #[cfg(any(windows, target_os = "linux"))]
+                    KeyCode::KeyO => self.pick_files(),
                     KeyCode::KeyM => {
                         self.player.toggle_mute();
                         self.muted
@@ -496,12 +594,29 @@ impl ApplicationHandler for App {
                 self.osd.reveal(now_ms());
                 self.request_redraw();
             }
-            WindowEvent::RedrawRequested => self.present(),
+            WindowEvent::RedrawRequested => {
+                if let Err(e) = self.present() {
+                    self.fail(
+                        event_loop,
+                        format_args!("could not present the window: {e}"),
+                    );
+                }
+            }
             event => self.pointer_event(event),
         }
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        if !self.dropped.is_empty() {
+            let paths = std::mem::take(&mut self.dropped);
+            if let Err(e) = self.open_files(paths) {
+                report_error(format_args!("{e}"));
+            }
+        }
+        if self.player.state() == PlayState::Empty {
+            event_loop.set_control_flow(ControlFlow::Wait);
+            return;
+        }
         event_loop.set_control_flow(ControlFlow::Poll);
         let now = now_ms();
         let action = self.osd.tick(now);
@@ -530,33 +645,29 @@ impl ApplicationHandler for App {
 }
 
 fn main() {
-    let paths = std::env::args_os().skip(1).map(PathBuf::from).collect();
-    let Some(playlist) = Playlist::new(paths) else {
-        eprintln!("usage: mpc-app <media-file> [media-file ...]");
-        std::process::exit(2);
-    };
-    let path = playlist.path(0);
-    if !path.is_file() {
-        eprintln!("mpc-app: no such file: {}", path.display());
-        std::process::exit(2);
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    diagnostic(format_args!("start args={args:?}"));
+    if args.len() == 1 && args[0] == "--help" {
+        println!("usage: mpc-app [media-file ...]");
+        return;
     }
-    let app = match App::new(playlist) {
-        Ok(a) => a,
-        Err(e) => {
-            eprintln!("mpc-app: {e}");
-            std::process::exit(1);
-        }
-    };
+    let mut app = App::new();
+    if let Err(e) = app.open_files(args.into_iter().map(PathBuf::from).collect()) {
+        report_error(format_args!("{e}"));
+        std::process::exit(1);
+    }
     let event_loop = match EventLoop::new() {
         Ok(e) => e,
         Err(e) => {
-            eprintln!("mpc-app: event loop: {e}");
+            report_error(format_args!("event loop: {e}"));
             std::process::exit(1);
         }
     };
-    let mut app = app;
     if let Err(e) = event_loop.run_app(&mut app) {
-        eprintln!("mpc-app: {e}");
+        report_error(format_args!("{e}"));
+        std::process::exit(1);
+    }
+    if app.failed {
         std::process::exit(1);
     }
 }
