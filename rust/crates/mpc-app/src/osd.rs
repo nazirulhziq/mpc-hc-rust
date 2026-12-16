@@ -187,7 +187,7 @@ impl Osd {
         self.click = Some(Click {
             xy,
             at: now,
-            toggle: video && !was_visible,
+            toggle: video,
         });
         previous
             .filter(|click| click.toggle)
@@ -348,11 +348,12 @@ mod tests {
     }
 
     #[test]
-    fn single_video_click_toggles_only_when_osd_was_hidden() {
+    fn single_video_click_toggles_regardless_of_osd_visibility() {
         let mut osd = Osd::default();
         osd.motion((30.0, 20.0), None, 0);
         assert_eq!(osd.press(None, true, 20), None);
-        assert_eq!(osd.tick(350), None);
+        assert_eq!(osd.tick(320), Some(MouseAction::Toggle));
+        // second click while the OSD is still visible still toggles
         assert_eq!(osd.press(None, true, 2520), None);
         assert_eq!(osd.tick(2819), None);
         assert_eq!(osd.tick(2820), Some(MouseAction::Toggle));
