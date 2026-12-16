@@ -18,6 +18,8 @@ use crate::playlist::Direction;
 use crate::{diagnostic, now_ms, App, VOLUME_STEP};
 
 const RATE_LADDER: [f64; 9] = [0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 3.0, 4.0];
+/// One frame forward at the classic 25 fps stepping rate.
+const FRAME_STEP_MS: i64 = 40;
 const MEDIA_EXTENSIONS: &[&str] = &[
     "mp4", "m4v", "mkv", "webm", "avi", "mov", "wmv", "mpg", "mpeg", "ts", "m2ts", "flv", "3gp",
     "ogv", "mp3", "m4a", "aac", "flac", "wav", "ogg", "opus", "wma",
@@ -118,6 +120,97 @@ impl App {
         self.request_redraw();
     }
 
+    /// Toolbar Play: resume (or restart from the beginning when ended).
+    pub(super) fn start_playback(&mut self, now: i64) {
+        if self.player.state() == PlayState::Empty {
+            return;
+        }
+        let was_ended = self.player.state() == PlayState::Ended;
+        match self.player.play(now) {
+            Ok(()) => {
+                if was_ended {
+                    self.reset_output();
+                }
+                if let Some(sink) = &self.sink {
+                    sink.set_paused(self.player.state() != PlayState::Playing);
+                }
+            }
+            Err(e) => diagnostic(format_args!("mpc-app: play failed: {e}")),
+        }
+        self.osd.reveal(now);
+        self.request_redraw();
+    }
+
+    /// Toolbar Pause: freeze playback without rewinding.
+    pub(super) fn pause_playback(&mut self, now: i64) {
+        if self.player.state() == PlayState::Empty {
+            return;
+        }
+        self.player.pause(now);
+        if let Some(sink) = &self.sink {
+            sink.set_paused(true);
+        }
+        self.osd.reveal(now);
+        self.request_redraw();
+    }
+
+    /// Toolbar step frame: pause, then advance one frame (40 ms).
+    pub(super) fn step_frame(&mut self, now: i64) {
+        if self.player.state() == PlayState::Empty {
+            return;
+        }
+        if self.player.state() == PlayState::Playing {
+            self.player.pause(now);
+            if let Some(sink) = &self.sink {
+                sink.set_paused(true);
+            }
+        }
+        self.seek_relative(FRAME_STEP_MS);
+        self.osd.reveal(now);
+        self.request_redraw();
+    }
+
+    fn save_favourites(&self) {
+        if let Err(e) = self.favourites.save() {
+            diagnostic(format_args!("mpc-app: could not save favourites: {e}"));
+        }
+    }
+
+    /// Add the currently open file to the favourites list and persist it.
+    pub(super) fn add_favourite(&mut self) {
+        let Some(path) = self.current_path.clone() else {
+            diagnostic(format_args!(
+                "mpc-app: no current file to add to favourites"
+            ));
+            return;
+        };
+        if self.favourites.add(&path) {
+            self.save_favourites();
+        }
+    }
+
+    /// Open the saved favourite at `index`.
+    pub(super) fn open_favourite(&mut self, index: usize) {
+        let Some(path) = self
+            .favourites
+            .items()
+            .get(index)
+            .map(|fav| fav.path.clone())
+        else {
+            return;
+        };
+        if let Err(e) = self.open_files(vec![path]) {
+            crate::report_error(format_args!("{e}"));
+        }
+    }
+
+    /// Remove every saved favourite and persist the empty list.
+    pub(super) fn clear_favourites(&mut self) {
+        if self.favourites.clear() {
+            self.save_favourites();
+        }
+    }
+
     /// Close the current media and return to the idle screen.
     pub(super) fn close_track(&mut self) {
         let volume = self.player.volume();
@@ -133,6 +226,7 @@ impl App {
             sink.set_paused(true);
         }
         self.name.clear();
+        self.current_path = None;
         self.subtitles = crate::sidecars::Sidecars::default();
         self.playlist = crate::playlist::Playlist::new(Vec::new());
         self.osd.cancel_pointer();
@@ -296,7 +390,10 @@ impl App {
             Action::ToggleFullscreen => self.fullscreen(),
             Action::ToggleOnTop => self.toggle_on_top(),
             Action::TogglePlay => self.toggle_playback(now),
+            Action::Play => self.start_playback(now),
+            Action::Pause => self.pause_playback(now),
             Action::Stop => self.stop_playback(now),
+            Action::StepFrame => self.step_frame(now),
             Action::SpeedUp => {
                 let rate = next_rate(self.player.rate());
                 self.change_rate(rate, now);
@@ -307,6 +404,9 @@ impl App {
             }
             Action::SpeedReset => self.change_rate(1.0, now),
             Action::SeekRelative(delta) => self.seek_relative(delta),
+            Action::FavouriteAdd => self.add_favourite(),
+            Action::OpenFavourite(index) => self.open_favourite(index),
+            Action::FavouritesClear => self.clear_favourites(),
             Action::SubtitleToggle => {
                 self.subtitles.toggle();
                 self.chrome.settings.subtitles_visible = self.subtitles.is_enabled();
@@ -392,11 +492,9 @@ impl App {
             return;
         }
         // Menu bar or its open dropdown.
-        if layout.menu.is_some_and(|bar| bar.contains(x, y))
-            || self.chrome.menu.contains(width, height, x, y)
-            || self.chrome.menu.is_open()
-        {
-            let action = self.chrome.menu.press(width, height, x, y);
+        if layout.menu.is_some_and(|bar| bar.contains(x, y)) || self.chrome.menu.is_open() {
+            let menus = crate::menu::menus(self.favourites.items());
+            let action = self.chrome.menu.press(&menus, width, height, x, y);
             if let Some(action) = action {
                 self.dispatch(action, now);
             }
@@ -480,7 +578,8 @@ impl App {
                     }
                     Drag::None => {
                         if self.chrome.menu.is_open() {
-                            self.chrome.menu.hover(width, x, y);
+                            let menus = crate::menu::menus(self.favourites.items());
+                            self.chrome.menu.hover(&menus, width, x, y);
                         }
                     }
                 }

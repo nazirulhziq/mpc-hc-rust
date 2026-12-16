@@ -17,6 +17,7 @@
 mod chrome;
 mod controls;
 mod diagnostics;
+mod favourites;
 mod font;
 mod idle;
 mod menu;
@@ -113,6 +114,8 @@ struct App {
     muted: Arc<AtomicI32>,
 
     name: String,
+    current_path: Option<PathBuf>,
+    favourites: favourites::Favourites,
     playlist: Playlist,
     dropped: Vec<PathBuf>,
     osd: Osd,
@@ -174,6 +177,8 @@ impl App {
             volume: Arc::new(AtomicI32::new(100)),
             muted: Arc::new(AtomicI32::new(0)),
             name: String::new(),
+            current_path: None,
+            favourites: favourites::Favourites::load_default(),
             playlist: Playlist::default(),
             dropped: Vec::new(),
             osd: Osd::default(),
@@ -229,6 +234,7 @@ impl App {
             .into_owned();
         self.subtitles = sidecars::Sidecars::new(path);
         self.player.open(source, now_ms());
+        self.current_path = Some(path.to_path_buf());
         self.osd.cancel_pointer();
         self.osd.reveal(now_ms());
         self.last_title = Instant::now() - Duration::from_secs(1);
@@ -495,6 +501,7 @@ impl App {
             let view = chrome::ChromeView {
                 layout: &layout,
                 state: &self.chrome,
+                favourites: self.favourites.items(),
                 play_state,
                 position_ms,
                 duration_ms,

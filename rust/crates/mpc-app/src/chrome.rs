@@ -6,6 +6,7 @@
 
 use mpc_player::PlayState;
 
+use crate::favourites::Favourite;
 use crate::font::{fit_text, text_width, Canvas};
 use crate::menu::Action;
 use crate::panel::{PanelState, Settings};
@@ -29,7 +30,7 @@ pub(crate) const STATUS_H: usize = 22;
 
 const BTN_W: usize = 28;
 const BTN_H: usize = 26;
-const BTN_GAP: usize = 2;
+const BTN_GAP: usize = 4;
 const EDGE: usize = 4;
 const GAP: usize = 6;
 const THUMB_H: usize = 18;
@@ -108,13 +109,21 @@ impl Track {
 }
 
 /// Toolbar button rectangles; empty (`w == 0`) when there is no room.
+///
+/// Transport order follows the classic toolbar: Open, then Play, Pause, Stop,
+/// |< (previous), << (rewind 10 s), >> (fast-forward 10 s), >| (next),
+/// step frame forward, then the seek bar, volume and mute.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) struct Buttons {
     pub open: Rect,
-    pub play_pause: Rect,
+    pub play: Rect,
+    pub pause: Rect,
     pub stop: Rect,
     pub prev: Rect,
+    pub rewind: Rect,
+    pub fast_forward: Rect,
     pub next: Rect,
+    pub step_frame: Rect,
     pub mute: Rect,
     pub fullscreen: Rect,
 }
@@ -179,10 +188,14 @@ fn layout_toolbar(bar: Rect) -> ToolbarParts {
         rect
     };
     out.buttons.open = next_button(&mut x);
-    out.buttons.play_pause = next_button(&mut x);
+    out.buttons.play = next_button(&mut x);
+    out.buttons.pause = next_button(&mut x);
     out.buttons.stop = next_button(&mut x);
     out.buttons.prev = next_button(&mut x);
+    out.buttons.rewind = next_button(&mut x);
+    out.buttons.fast_forward = next_button(&mut x);
     out.buttons.next = next_button(&mut x);
+    out.buttons.step_frame = next_button(&mut x);
 
     let mut right = bar.right().saturating_sub(EDGE);
     if let Some(rect) = take_right(&mut right, x, by) {
@@ -292,10 +305,14 @@ impl Layout {
         let b = &self.buttons;
         let buttons = [
             (b.open, ToolbarHit::Open),
-            (b.play_pause, ToolbarHit::PlayPause),
+            (b.play, ToolbarHit::Play),
+            (b.pause, ToolbarHit::Pause),
             (b.stop, ToolbarHit::Stop),
             (b.prev, ToolbarHit::Prev),
+            (b.rewind, ToolbarHit::Rewind),
+            (b.fast_forward, ToolbarHit::FastForward),
             (b.next, ToolbarHit::Next),
+            (b.step_frame, ToolbarHit::StepFrame),
             (b.mute, ToolbarHit::Mute),
             (b.fullscreen, ToolbarHit::Fullscreen),
         ];
@@ -319,24 +336,35 @@ impl Layout {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum ToolbarHit {
     Open,
-    PlayPause,
+    Play,
+    Pause,
     Stop,
     Prev,
+    Rewind,
+    FastForward,
     Next,
+    StepFrame,
     Mute,
     Fullscreen,
     Seek(f64),
     Volume(i32),
 }
 
+/// One click of `<<` / `>>` seeks ten seconds, like the classic toolbar.
+pub(crate) const TOOLBAR_SEEK_STEP_MS: i64 = 10_000;
+
 impl ToolbarHit {
     pub(crate) fn action(self) -> Option<Action> {
         match self {
             ToolbarHit::Open => Some(Action::OpenFile),
-            ToolbarHit::PlayPause => Some(Action::TogglePlay),
+            ToolbarHit::Play => Some(Action::Play),
+            ToolbarHit::Pause => Some(Action::Pause),
             ToolbarHit::Stop => Some(Action::Stop),
             ToolbarHit::Prev => Some(Action::PreviousTrack),
+            ToolbarHit::Rewind => Some(Action::SeekRelative(-TOOLBAR_SEEK_STEP_MS)),
+            ToolbarHit::FastForward => Some(Action::SeekRelative(TOOLBAR_SEEK_STEP_MS)),
             ToolbarHit::Next => Some(Action::NextTrack),
+            ToolbarHit::StepFrame => Some(Action::StepFrame),
             ToolbarHit::Mute => Some(Action::ToggleMute),
             ToolbarHit::Fullscreen => Some(Action::ToggleFullscreen),
             ToolbarHit::Seek(_) | ToolbarHit::Volume(_) => None,
@@ -531,6 +559,7 @@ impl Chrome {
 pub(crate) struct ChromeView<'a> {
     pub layout: &'a Layout,
     pub state: &'a Chrome,
+    pub favourites: &'a [Favourite],
     pub play_state: PlayState,
     pub position_ms: i64,
     pub duration_ms: Option<i64>,
@@ -596,16 +625,15 @@ fn draw_toolbar(canvas: &mut Canvas<'_>, view: &ChromeView<'_>, bar: Rect) {
     let b = view.layout.buttons;
     let cursor = view.state.cursor;
     let hovered = |r: Rect| cursor.is_some_and(|(x, y)| r.contains(x, y));
-    let play_icon = if view.play_state == PlayState::Playing {
-        "⏸"
-    } else {
-        "▶"
-    };
     draw_button(canvas, b.open, "O", hovered(b.open), TEXT);
-    draw_button(canvas, b.play_pause, play_icon, hovered(b.play_pause), TEXT);
+    draw_button(canvas, b.play, "▶", hovered(b.play), TEXT);
+    draw_button(canvas, b.pause, "⏸", hovered(b.pause), TEXT);
     draw_button(canvas, b.stop, "⏹", hovered(b.stop), TEXT);
     draw_button(canvas, b.prev, "|<", hovered(b.prev), TEXT);
+    draw_button(canvas, b.rewind, "<<", hovered(b.rewind), TEXT);
+    draw_button(canvas, b.fast_forward, ">>", hovered(b.fast_forward), TEXT);
     draw_button(canvas, b.next, ">|", hovered(b.next), TEXT);
+    draw_button(canvas, b.step_frame, "▶|", hovered(b.step_frame), TEXT);
     let mute_color = if view.muted { ACCENT } else { TEXT };
     draw_button(canvas, b.mute, "M", hovered(b.mute), mute_color);
     draw_button(canvas, b.fullscreen, "▭", hovered(b.fullscreen), TEXT);
@@ -660,8 +688,9 @@ fn draw_status(canvas: &mut Canvas<'_>, view: &ChromeView<'_>, bar: Rect) {
 pub(crate) fn draw(canvas: &mut Canvas<'_>, view: &ChromeView<'_>) {
     let layout = view.layout;
     let cursor = view.state.cursor;
+    let menus = crate::menu::menus(view.favourites);
     if layout.menu.is_some() {
-        crate::menu::draw_bar(canvas, &view.state.menu, cursor);
+        crate::menu::draw_bar(canvas, &menus, &view.state.menu, cursor);
     }
     if let Some(bar) = layout.toolbar {
         draw_toolbar(canvas, view, bar);
@@ -669,7 +698,7 @@ pub(crate) fn draw(canvas: &mut Canvas<'_>, view: &ChromeView<'_>) {
     if let Some(bar) = layout.status {
         draw_status(canvas, view, bar);
     }
-    crate::menu::draw_dropdown(canvas, &view.state.menu, cursor);
+    crate::menu::draw_dropdown(canvas, &menus, &view.state.menu, cursor);
     crate::panel::draw(canvas, &view.state.panel, &view.state.settings, cursor);
 }
 
@@ -685,10 +714,14 @@ mod tests {
             layout.status,
             Some(layout.video),
             layout.buttons.open.into(),
-            layout.buttons.play_pause.into(),
+            layout.buttons.play.into(),
+            layout.buttons.pause.into(),
             layout.buttons.stop.into(),
             layout.buttons.prev.into(),
+            layout.buttons.rewind.into(),
+            layout.buttons.fast_forward.into(),
             layout.buttons.next.into(),
+            layout.buttons.step_frame.into(),
             layout.buttons.mute.into(),
             layout.buttons.fullscreen.into(),
             layout.seek_row,
@@ -738,11 +771,18 @@ mod tests {
         assert_eq!(l.toolbar, Some(Rect::new(0, 24, 320, 36)));
         assert_eq!(l.status, Some(Rect::new(0, 178, 320, 22)));
         assert_eq!(l.video, Rect::new(0, 60, 320, 118));
-        assert!(l.seek.is_some());
-        // Time and volume slider drop before the seek bar on narrow windows.
+        // At 320 px the ten transport buttons fill the row; time/volume/seek
+        // drop out rather than overflowing, and all buttons stay hittable.
+        assert!(l.seek.is_none());
         assert!(l.time.is_none());
         assert!(l.volume.is_none());
+        assert!(l.buttons.step_frame.w > 0 && l.buttons.step_frame.right() <= 320);
         assert_layout_sane(320, 200, &l);
+
+        // Once the window is a little wider the seek bar comes back.
+        let l = Layout::compute(480, 270, false, true);
+        assert!(l.seek.is_some());
+        assert_layout_sane(480, 270, &l);
     }
 
     #[test]
@@ -794,10 +834,14 @@ mod tests {
         let b = l.buttons;
         let all = [
             (b.open, ToolbarHit::Open),
-            (b.play_pause, ToolbarHit::PlayPause),
+            (b.play, ToolbarHit::Play),
+            (b.pause, ToolbarHit::Pause),
             (b.stop, ToolbarHit::Stop),
             (b.prev, ToolbarHit::Prev),
+            (b.rewind, ToolbarHit::Rewind),
+            (b.fast_forward, ToolbarHit::FastForward),
             (b.next, ToolbarHit::Next),
+            (b.step_frame, ToolbarHit::StepFrame),
             (b.mute, ToolbarHit::Mute),
             (b.fullscreen, ToolbarHit::Fullscreen),
         ];
@@ -812,6 +856,66 @@ mod tests {
                     rect.right() <= other.x || other.right() <= rect.x,
                     "{rect:?} overlaps {other:?}"
                 );
+            }
+        }
+        // Transport row order matches the classic toolbar left to right.
+        let order = [
+            b.open.x,
+            b.play.x,
+            b.pause.x,
+            b.stop.x,
+            b.prev.x,
+            b.rewind.x,
+            b.fast_forward.x,
+            b.next.x,
+            b.step_frame.x,
+            l.seek.unwrap().x,
+            b.mute.x,
+            b.fullscreen.x,
+        ];
+        for pair in order.windows(2) {
+            assert!(pair[0] < pair[1], "toolbar order wrong: {pair:?}");
+        }
+    }
+
+    #[test]
+    fn transport_actions_map_to_classic_behaviour() {
+        assert_eq!(ToolbarHit::Play.action(), Some(Action::Play));
+        assert_eq!(ToolbarHit::Pause.action(), Some(Action::Pause));
+        assert_eq!(ToolbarHit::Stop.action(), Some(Action::Stop));
+        assert_eq!(ToolbarHit::Prev.action(), Some(Action::PreviousTrack));
+        assert_eq!(
+            ToolbarHit::Rewind.action(),
+            Some(Action::SeekRelative(-10_000))
+        );
+        assert_eq!(
+            ToolbarHit::FastForward.action(),
+            Some(Action::SeekRelative(10_000))
+        );
+        assert_eq!(ToolbarHit::Next.action(), Some(Action::NextTrack));
+        assert_eq!(ToolbarHit::StepFrame.action(), Some(Action::StepFrame));
+        assert_eq!(ToolbarHit::Mute.action(), Some(Action::ToggleMute));
+        assert_eq!(
+            ToolbarHit::Fullscreen.action(),
+            Some(Action::ToggleFullscreen)
+        );
+    }
+
+    #[test]
+    fn new_transport_buttons_are_hit_at_every_size_with_room() {
+        for (w, h) in [(1280, 720), (896, 504), (640, 360), (480, 270), (320, 200)] {
+            let l = Layout::compute(w, h, false, true);
+            for (rect, hit) in [
+                (l.buttons.play, ToolbarHit::Play),
+                (l.buttons.pause, ToolbarHit::Pause),
+                (l.buttons.rewind, ToolbarHit::Rewind),
+                (l.buttons.fast_forward, ToolbarHit::FastForward),
+                (l.buttons.step_frame, ToolbarHit::StepFrame),
+            ] {
+                assert!(rect.w > 0, "{w}x{h}: {hit:?} dropped");
+                let cx = rect.x as f64 + rect.w as f64 / 2.0;
+                let cy = rect.y as f64 + rect.h as f64 / 2.0;
+                assert_eq!(l.toolbar_hit(cx, cy), Some(hit), "{w}x{h} {hit:?}");
             }
         }
     }
@@ -841,7 +945,7 @@ mod tests {
             other => panic!("expected volume hit, got {other:?}"),
         }
         // Clicks between widgets hit nothing.
-        assert_eq!(l.toolbar_hit(153.0, row_y), None);
+        assert_eq!(l.toolbar_hit(1.0, row_y), None);
         assert_eq!(l.toolbar_hit(640.0, 120.0), None);
         assert_eq!(l.toolbar_hit(640.0, 3.0), None);
     }
@@ -970,6 +1074,7 @@ mod tests {
             let view = ChromeView {
                 layout: &layout,
                 state: &chrome,
+                favourites: &[],
                 play_state: PlayState::Playing,
                 position_ms: 1_000,
                 duration_ms: Some(2_000),
@@ -990,6 +1095,7 @@ mod tests {
         let view = ChromeView {
             layout: &layout,
             state: &chrome,
+            favourites: &[],
             play_state: PlayState::Empty,
             position_ms: 0,
             duration_ms: None,
@@ -1002,5 +1108,41 @@ mod tests {
         let mut canvas = Canvas::new(&mut pixels, 64, 40);
         draw(&mut canvas, &view);
         assert!(pixels.iter().all(|p| *p == 0));
+    }
+
+    #[test]
+    fn drawing_the_favourites_dropdown_never_panics() {
+        let favourites = vec![
+            Favourite {
+                path: "/media/one.mp4".into(),
+                name: "one.mp4".into(),
+            },
+            Favourite {
+                path: "/media/a much longer file name for the menu row.mkv".into(),
+                name: "a much longer file name for the menu row.mkv".into(),
+            },
+        ];
+        for (w, h) in [(896, 504), (320, 200), (128, 96), (64, 40)] {
+            let mut pixels = vec![0u32; w * h];
+            let layout = Layout::compute(w, h, false, true);
+            let mut chrome = Chrome::default();
+            let menus = crate::menu::menus(&favourites);
+            chrome.menu.click_title(&menus, 4);
+            let view = ChromeView {
+                layout: &layout,
+                state: &chrome,
+                favourites: &favourites,
+                play_state: PlayState::Paused,
+                position_ms: 5_000,
+                duration_ms: Some(60_000),
+                volume: 80,
+                muted: false,
+                rate: 1.0,
+                video_size: Some((640, 360)),
+                name: "one.mp4",
+            };
+            let mut canvas = Canvas::new(&mut pixels, w, h);
+            draw(&mut canvas, &view);
+        }
     }
 }
