@@ -1,0 +1,58 @@
+name: Linux smoke
+
+on:
+  push:
+    paths:
+      - 'rust/**'
+      - '.github/actions/linux-package/**'
+      - '.github/workflows/linux-release.yml'
+      - '.github/workflows/linux-smoke.yml'
+  pull_request:
+    paths:
+      - 'rust/**'
+      - '.github/actions/linux-package/**'
+      - '.github/workflows/linux-release.yml'
+      - '.github/workflows/linux-smoke.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  smoke:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libasound2-dev pkg-config clang libclang-dev xvfb xdotool imagemagick desktop-file-utils
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust
+      - uses: ./.github/actions/linux-package
+      - name: Install the .deb and validate its desktop entry
+        run: |
+          sudo apt-get install -y ./dist/mpc-app_*_amd64.deb
+          desktop-file-validate /usr/share/applications/mpc-app.desktop
+      - name: Play a clip without an audio device under Xvfb
+        shell: bash
+        run: |
+          "$FFMPEG_DIR/bin/ffmpeg" -hide_banner -loglevel error \
+            -f lavfi -i testsrc=d=2:s=320x180:r=25 -f lavfi -i sine=d=2 \
+            -c:v mpeg4 -c:a aac /tmp/clip.mp4
+          timeout 30s xvfb-run -a -s '-screen 0 1280x720x24' \
+            bash rust/scripts/linux-smoke.sh /tmp/clip.mp4 /tmp/shot.png /tmp/mpc-app.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: linux-smoke-${{ matrix.os }}
+          path: |
+            /tmp/shot.png
+            /tmp/mpc-app.log

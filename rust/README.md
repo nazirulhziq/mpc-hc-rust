@@ -35,7 +35,14 @@ rust/
 | M6 | Formats & inputs | DVD (libdvdnav/read), Blu-ray (libbluray), HTTP/RTSP, TV tuner | per-format playback tests |
 | M7 | Packaging | MSI installer, file associations, thumbnailer, crash reporter, updater | MSI built in CI, install smoke |
 
-The app targets Windows. The core, subtitle, and media crates also run tests on Linux.
+## Linux / Zorin OS
+
+The x86-64 `mpc-app` MVP also runs on Linux. Zorin OS 17 uses Ubuntu 22.04
+as its base; Zorin OS 18 uses Ubuntu 24.04. The Linux smoke workflow installs
+the `.deb` and checks playback under Xvfb on both Ubuntu bases. See
+[ZORIN.md](../ZORIN.md) for `.deb` and tarball install commands, runtime
+dependencies, and keyboard controls. Playback controls are keyboard-only;
+the app does not render subtitles yet.
 
 ## FFmpeg development dependencies
 

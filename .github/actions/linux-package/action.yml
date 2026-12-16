@@ -1,0 +1,31 @@
+name: Build Linux packages
+description: Build mpc-app with the pinned shared FFmpeg SDK and package it
+runs:
+  using: composite
+  steps:
+    - name: Install FFmpeg shared SDK (Linux)
+      shell: bash
+      run: |
+        set -euo pipefail
+        REL=autobuild-2026-12-15-12-47
+        ASSET=ffmpeg-n8.1.4-24-ge1b5b997de-linux64-gpl-shared-8.1
+        ARCHIVE="$RUNNER_TEMP/$ASSET.tar.xz"
+        SDK="$RUNNER_TEMP/ffmpeg-sdk"
+        curl -fsSL -o "$ARCHIVE" "https://github.com/BtbN/FFmpeg-Builds/releases/download/$REL/$ASSET.tar.xz"
+        printf '%s  %s\n' 9389d7cab08d294e511de446826f12ad3bd5372ac5d40cfab4e55997d54d0e4a "$ARCHIVE" | sha256sum -c -
+        mkdir -p "$SDK"
+        tar -xf "$ARCHIVE" -C "$SDK" --strip-components=1
+        "$SDK/bin/ffmpeg" -version
+        printf 'FFMPEG_DIR=%s\n' "$SDK" >> "$GITHUB_ENV"
+
+    - name: Build release
+      shell: bash
+      working-directory: rust
+      env:
+        RUSTFLAGS: '-C link-arg=-Wl,-rpath,$ORIGIN/../lib'
+      run: cargo build --release -p mpc-app
+
+    - name: Package tarball and .deb
+      shell: bash
+      working-directory: rust
+      run: bash scripts/package-linux.sh
