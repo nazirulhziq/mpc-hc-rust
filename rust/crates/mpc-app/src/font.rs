@@ -16,6 +16,7 @@ const GLYPHS: &[(char, [u8; 7])] = &[
     (':', [0, 4, 4, 0, 4, 4, 0]),
     ('/', [1, 1, 2, 4, 8, 16, 16]),
     ('-', [0, 0, 0, 31, 0, 0, 0]),
+    ('—', [0, 0, 0, 63, 0, 0, 0]),
     ('_', [0, 0, 0, 0, 0, 0, 31]),
     ('.', [0, 0, 0, 0, 0, 12, 12]),
     ('(', [2, 4, 8, 8, 8, 4, 2]),
@@ -130,8 +131,9 @@ impl<'a> Canvas<'a> {
                 .find(|(c, _)| *c == ch)
                 .map_or(UNKNOWN, |(_, rows)| *rows);
             for (dy, bits) in rows.into_iter().enumerate() {
-                for dx in 0..5 {
-                    if bits & (0x10 >> dx) != 0 {
+                // Bit 5 extends a glyph into its usual spacing column.
+                for (dx, mask) in [16, 8, 4, 2, 1, 32].into_iter().enumerate() {
+                    if bits & mask != 0 {
                         self.fill(x + dx * scale, y + dy * scale, scale, scale, color);
                     }
                 }

@@ -56,30 +56,7 @@ try {
     if ($target -ne $exe) { throw "Wrong Start Menu shortcut target: $target" }
     Write-Host "Common Start Menu shortcut points to $target"
 
-    $start = [Diagnostics.ProcessStartInfo]::new($exe)
-    $start.WorkingDirectory = $installDir
-    $start.UseShellExecute = $false
-    $start.RedirectStandardOutput = $true
-    $start.RedirectStandardError = $true
-    # Keep the runner's FFmpeg SDK out of the DLL search path.
-    $start.Environment['PATH'] = "$env:SystemRoot\System32;$env:SystemRoot"
-    $app = [Diagnostics.Process]::Start($start)
-    try {
-        $stdout = $app.StandardOutput.ReadToEndAsync()
-        $stderr = $app.StandardError.ReadToEndAsync()
-        if (!$app.WaitForExit(30000)) {
-            $app.Kill()
-            throw 'Installed app did not exit within 30 seconds'
-        }
-        $output = $stdout.GetAwaiter().GetResult(), $stderr.GetAwaiter().GetResult() -join "`n"
-        Write-Host $output.Trim()
-        if ($app.ExitCode -ne 2 -or $output -cnotmatch '(?m)^usage: mpc-app <media-file>\r?$') {
-            throw "Installed app exited $($app.ExitCode); expected usage line and exit 2"
-        }
-        Write-Host 'Installed app printed usage and exited 2'
-    } finally {
-        $app.Dispose()
-    }
+    & (Join-Path $PSScriptRoot 'smoke-launch.ps1') -Exe $exe -Installed
 } finally {
     Invoke-Installer /x msi-uninstall.log
     if ((Test-Path -LiteralPath $installDir) -or (Test-Path -LiteralPath $link) -or (Get-MachineUninstallEntry)) {

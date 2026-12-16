@@ -8,6 +8,7 @@ pub(crate) enum Direction {
     Previous,
 }
 
+#[derive(Default)]
 pub(crate) struct Playlist {
     paths: Vec<PathBuf>,
     current: usize,
@@ -15,12 +16,11 @@ pub(crate) struct Playlist {
 }
 
 impl Playlist {
-    pub(crate) fn new(paths: Vec<PathBuf>) -> Option<Self> {
-        (!paths.is_empty()).then_some(Self {
+    pub(crate) fn new(paths: Vec<PathBuf>) -> Self {
+        Self {
             paths,
-            current: 0,
-            visible: false,
-        })
+            ..Self::default()
+        }
     }
 
     pub(crate) fn path(&self, index: usize) -> &Path {
@@ -34,7 +34,8 @@ impl Playlist {
     pub(crate) fn candidates(&self, direction: Direction) -> impl Iterator<Item = usize> + use<> {
         let len = self.paths.len();
         let current = self.current;
-        (1..len.max(2)).map(move |step| match direction {
+        let end = if len == 0 { 1 } else { len.max(2) };
+        (1..end).map(move |step| match direction {
             Direction::Next => (current + step) % len,
             Direction::Previous => (current + len - step) % len,
         })
@@ -81,8 +82,7 @@ mod tests {
 
     #[test]
     fn playlist_next_and_previous_wrap() {
-        let mut list =
-            Playlist::new(["a.mp4", "b.mp4", "c.mp4"].map(PathBuf::from).to_vec()).unwrap();
+        let mut list = Playlist::new(["a.mp4", "b.mp4", "c.mp4"].map(PathBuf::from).to_vec());
         assert_eq!(
             list.candidates(Direction::Previous).collect::<Vec<_>>(),
             [2, 1]
@@ -93,13 +93,19 @@ mod tests {
     }
 
     #[test]
-    fn single_item_loops_and_empty_playlist_is_rejected() {
-        assert!(Playlist::new(Vec::new()).is_none());
-        let list = Playlist::new(vec!["a.mp4".into()]).unwrap();
+    fn single_item_loops() {
+        let list = Playlist::new(vec!["a.mp4".into()]);
         assert_eq!(list.candidates(Direction::Next).collect::<Vec<_>>(), [0]);
         assert_eq!(
             list.candidates(Direction::Previous).collect::<Vec<_>>(),
             [0]
         );
+    }
+
+    #[test]
+    fn empty_playlist_has_no_next_or_previous_track() {
+        let list = Playlist::new(Vec::new());
+        assert_eq!(list.candidates(Direction::Next).count(), 0);
+        assert_eq!(list.candidates(Direction::Previous).count(), 0);
     }
 }

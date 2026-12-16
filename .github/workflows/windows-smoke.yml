@@ -1,0 +1,78 @@
+name: Windows smoke
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  launch:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [idle, file]
+    defaults:
+      run:
+        working-directory: rust
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: ./.github/actions/windows-ffmpeg
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust
+      - name: Build release
+        run: cargo build --release -p mpc-app
+      - name: Launch and capture desktop
+        env:
+          MODE: ${{ matrix.mode }}
+        run: |
+          $clip = Join-Path $env:RUNNER_TEMP 'smoke clip.mp4'
+          & (Join-Path $env:FFMPEG_DIR 'bin\ffmpeg.exe') -hide_banner -loglevel error `
+            -f lavfi -i testsrc=d=2:s=320x180:r=25 -f lavfi -i sine=d=2 -c:v mpeg4 -c:a aac $clip
+          if ($LASTEXITCODE -ne 0) { throw "ffmpeg exited $LASTEXITCODE" }
+          $launch = @{
+            Exe = 'target/release/mpc-app.exe'
+            Screenshot = (Join-Path $env:RUNNER_TEMP 'mpc-app.png')
+          }
+          if ($env:MODE -eq 'file') { $launch.Clip = $clip }
+          ./packaging/windows/smoke-launch.ps1 @launch
+      - name: Verify invalid media produces a native error dialog
+        if: matrix.mode == 'idle'
+        run: |
+          $invalid = Join-Path $env:RUNNER_TEMP 'invalid media.mp4'
+          Set-Content -LiteralPath $invalid -Value 'Not a media file'
+          $start = [Diagnostics.ProcessStartInfo]::new((Resolve-Path 'target/release/mpc-app.exe').Path)
+          $start.UseShellExecute = $false
+          $start.ArgumentList.Add($invalid)
+          $app = [Diagnostics.Process]::Start($start)
+          try {
+            for ($i = 0; $i -lt 40; $i++) {
+              $app.Refresh()
+              if ($app.HasExited) { throw "mpc-app exited before showing the error dialog ($($app.ExitCode))" }
+              if ($app.MainWindowTitle -ceq 'MPC-HC Rust error') { break }
+              Start-Sleep -Milliseconds 250
+            }
+            if ($app.MainWindowTitle -cne 'MPC-HC Rust error') { throw 'Startup error dialog not found' }
+            if (!$app.CloseMainWindow() -or !$app.WaitForExit(5000) -or $app.ExitCode -ne 1) {
+              throw 'Expected startup failure exit 1 after dismissing its dialog'
+            }
+            $log = Join-Path $env:LOCALAPPDATA 'mpc-app\mpc-app.log'
+            $last = Get-Content -LiteralPath $log -Tail 1
+            if ($last -notmatch 'mpc-app: could not open .*invalid media\.mp4:') { throw "Missing startup error in log: $last" }
+            Write-Host "Verified startup error dialog and log: $last"
+          } finally {
+            if (!$app.HasExited) { $app.Kill(); $app.WaitForExit() }
+            $app.Dispose()
+          }
+      - uses: actions/upload-artifact@v4
+        if: always() && !cancelled()
+        with:
+          name: windows-smoke-${{ matrix.mode }}
+          path: ${{ runner.temp }}/mpc-app.png
+          if-no-files-found: error
