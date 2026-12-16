@@ -556,7 +556,7 @@ impl ApplicationHandler for App {
             .with_title(TITLE)
             .with_window_icon(Some(idle::icon()))
             .with_min_inner_size(LogicalSize::new(280.0, 120.0))
-            .with_inner_size(LogicalSize::new(960.0, 540.0));
+            .with_inner_size(LogicalSize::new(896.0, 504.0));
         let window = match event_loop.create_window(attrs) {
             Ok(w) => Arc::new(w),
             Err(e) => {
