@@ -5,7 +5,7 @@
 //! Linux; null sink elsewhere) and shows the picture scaled to the window.
 //!
 //! Keys: Space play/pause · Left/Right seek ±5 s · Up/Down volume · M mute ·
-//! Q / Esc close.
+//! V toggle subtitles · C cycle sidecars · Q / Esc close.
 //!
 //! Everything runs on the UI thread: the winit event loop ticks the
 //! `mpc-player` state machine, pulls decoded audio into a `SampleRing` that the
@@ -30,6 +30,9 @@ use winit::event::{ElementState, KeyEvent, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::{Window, WindowId};
+
+mod sidecars;
+mod subtitle_render;
 
 const SEEK_STEP_MS: i64 = 5_000;
 const VOLUME_STEP: i32 = 5;
@@ -79,6 +82,7 @@ struct App {
     pending: Option<VideoFrame>,
     current: Option<VideoFrame>,
     last_pts: i64,
+    subtitles: sidecars::Sidecars,
 
     sink: Box<dyn AudioSink>,
     ring: Arc<Mutex<SampleRing>>,
@@ -125,6 +129,7 @@ impl App {
             video: video.clone(),
             audio: audio.clone(),
         };
+        let subtitles = sidecars::Sidecars::new(&path);
         player.open(source, now_ms());
 
         let name = path
@@ -142,6 +147,7 @@ impl App {
             pending: None,
             current: None,
             last_pts: 0,
+            subtitles,
             sink,
             ring,
             volume,
@@ -280,7 +286,7 @@ impl App {
             PlayState::Empty => "",
         };
         Some(format!(
-            "{} MPC-HC Rust | {} | {} / {} | {:.2}x | vol {}{}",
+            "{} MPC-HC Rust | {} | {} / {} | {:.2}x | vol {}{}{}",
             state,
             self.name,
             pos.format_hms(),
@@ -291,7 +297,8 @@ impl App {
                 " (muted)"
             } else {
                 ""
-            }
+            },
+            self.subtitles.title_suffix(),
         ))
     }
 
@@ -322,7 +329,14 @@ impl App {
         if sw == 0 || sh == 0 || dw == 0 || dh == 0 {
             return;
         }
-        let rgba = &frame.rgba;
+        // Keep the decoded frame pristine so cue changes also work on held frames.
+        let text = self.subtitles.text();
+        let composited = (!text.is_empty()).then(|| {
+            let mut copy = frame.clone();
+            subtitle_render::draw_subtitle(&mut copy, text);
+            copy
+        });
+        let rgba = &composited.as_ref().unwrap_or(frame).rgba;
         for y in 0..dh {
             let sy = y * sh / dh;
             let row_src = sy * sw * 4;
@@ -420,6 +434,8 @@ impl ApplicationHandler for App {
                     }
                     KeyCode::ArrowLeft => self.seek_relative(-SEEK_STEP_MS),
                     KeyCode::ArrowRight => self.seek_relative(SEEK_STEP_MS),
+                    KeyCode::KeyV => self.subtitles.toggle(),
+                    KeyCode::KeyC => self.subtitles.cycle(),
                     KeyCode::ArrowUp => {
                         let v = (self.player.volume() + VOLUME_STEP).min(100);
                         self.player.set_volume(v);
@@ -449,7 +465,8 @@ impl ApplicationHandler for App {
         let pos = self.player.tick(now).as_ms();
         self.pump_audio_decode();
         self.pump_audio();
-        if self.advance_video(pos) {
+        let subtitle_changed = self.subtitles.update(pos);
+        if self.advance_video(pos) || subtitle_changed {
             if let Some(w) = &self.window {
                 w.request_redraw();
             }

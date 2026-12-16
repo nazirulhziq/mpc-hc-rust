@@ -841,7 +841,9 @@ dependencies = [
  "mpc-core",
  "mpc-media",
  "mpc-player",
+ "mpc-subtitle",
  "softbuffer",
+ "tempfile",
  "winit",
 ]
 
