@@ -5,6 +5,7 @@
 
 mod audio;
 mod decode;
+mod subtitle;
 mod video;
 
 use std::{
@@ -18,6 +19,7 @@ use ffmpeg_next as ffmpeg;
 use mpc_core::TimeMs;
 
 pub use audio::{AudioDecoder, AudioFrame};
+pub use subtitle::{normalize_text, SubtitleDecoder, SubtitleEvent};
 pub use video::{VideoDecoder, VideoFrame};
 
 /// A decoded frame has no usable presentation timestamp.

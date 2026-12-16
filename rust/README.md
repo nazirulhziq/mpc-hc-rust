@@ -1,6 +1,6 @@
 # MPC-HC → Rust rewrite (Windows)
 
-Status: **M1 and M2 in progress** — subtitle parser tests and FFmpeg software probing, decoding, and seeking.
+Status: **M1, M2 and M5 subtitles in progress** — subtitle parser tests, FFmpeg software probing, decoding, and seeking, plus embedded container subtitle decoding (mkv/mp4/mov).
 
 Target: a Rust-only Media Player Classic – Home Cinema for **Windows**, replacing the
 C++/Win32/DirectShow implementation in this repository. GPL-2.0-or-later, same as MPC-HC.
@@ -18,7 +18,7 @@ rust/
   Cargo.toml                 workspace
   crates/mpc-core/           shared types (TimeMs, REFERENCE_TIME conversion)
   crates/mpc-subtitle/       subtitle model + parsers (SRT, WebVTT, ASS/SSA dialogue)
-  crates/mpc-media/          FFmpeg probe + software audio/video decode and seek
+  crates/mpc-media/          FFmpeg probe + software audio/video decode and seek + embedded subtitle decode (mkv/mp4/mov)
   crates/…                   added per milestone below
 ```
 
