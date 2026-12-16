@@ -2,7 +2,9 @@ name: Windows release
 
 on:
   push:
+    branches: ["develop", "rust/m4-msi"]
     tags: ["v*"]
+    paths: ["rust/**", ".github/workflows/windows-release.yml"]
   workflow_dispatch:
 
 permissions:
@@ -61,9 +63,68 @@ jobs:
           path: dist/mpc-app-windows-x64.zip
           if-no-files-found: error
 
+      - name: Build x64 MSI with WiX 3
+        id: msi
+        shell: pwsh
+        run: |
+          Get-Command wix, candle.exe, light.exe -ErrorAction SilentlyContinue | Format-Table Name, Source
+          $wixBin = if ($env:WIX) { Join-Path $env:WIX 'bin' } else {
+            Join-Path ${env:ProgramFiles(x86)} 'WiX Toolset v3.14\bin'
+          }
+          $candle = (Get-Command candle.exe, (Join-Path $wixBin 'candle.exe') -ErrorAction SilentlyContinue | Select-Object -First 1).Source
+          $light = (Get-Command light.exe, (Join-Path $wixBin 'light.exe') -ErrorAction SilentlyContinue | Select-Object -First 1).Source
+          foreach ($tool in $candle, $light) {
+            if (!$tool) { throw 'WiX 3 candle.exe and light.exe are required on the Windows runner' }
+            $toolVersion = (Get-Item -LiteralPath $tool).VersionInfo.FileVersion
+            Write-Host "$tool ($toolVersion)"
+            if ($toolVersion -notlike '3.14.*') { throw "Expected WiX 3.14, found $toolVersion" }
+          }
+
+          # mpc-app inherits [workspace.package].version from rust/Cargo.toml.
+          $metadata = cargo metadata --no-deps --format-version 1 --locked | ConvertFrom-Json
+          $version = ($metadata.packages | Where-Object name -eq 'mpc-app').version
+          if ($version -notmatch '^\d+\.\d+\.\d+$') { throw "Invalid MSI product version: $version" }
+          $dist = Join-Path $env:GITHUB_WORKSPACE 'dist'
+          $stage = Join-Path $dist 'mpc-app-windows-x64'
+          $name = "mpc-app_${version}_x64_en-US.msi"
+          $out = Join-Path $dist $name
+          $obj = Join-Path $env:RUNNER_TEMP 'mpc-app.wixobj'
+          & $candle -arch x64 "-dProductVersion=$version" "-dStageDir=$stage" -out $obj packaging/windows/mpc-app.wxs
+          if ($LASTEXITCODE -ne 0) { throw "candle.exe exited $LASTEXITCODE" }
+          & $light -cultures:en-US -out $out $obj
+          if ($LASTEXITCODE -ne 0) { throw "light.exe exited $LASTEXITCODE" }
+          Write-Host "Built $name ($((Get-Item -LiteralPath $out).Length) bytes)"
+          "name=$name" >> $env:GITHUB_OUTPUT
+
+      - name: Verify MSI install, no-argument launch, and uninstall
+        shell: pwsh
+        env:
+          MSI_NAME: ${{ steps.msi.outputs.name }}
+        run: |
+          $dist = Join-Path $env:GITHUB_WORKSPACE 'dist'
+          ./packaging/windows/test-msi.ps1 -MsiPath (Join-Path $dist $env:MSI_NAME) `
+            -StagePath (Join-Path $dist 'mpc-app-windows-x64')
+
+      - name: Upload MSI verification logs
+        if: always() && steps.msi.outcome == 'success'
+        uses: actions/upload-artifact@v4
+        with:
+          name: msi-verification-logs
+          path: dist/msi-*.log
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mpc-app-windows-x64-msi
+          path: dist/${{ steps.msi.outputs.name }}
+          if-no-files-found: error
+
       - name: Publish GitHub Release
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          files: dist/mpc-app-windows-x64.zip
+          files: |
+            dist/mpc-app-windows-x64.zip
+            dist/${{ steps.msi.outputs.name }}
+          fail_on_unmatched_files: true
           generate_release_notes: true

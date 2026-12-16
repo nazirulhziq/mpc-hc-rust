@@ -1,0 +1,57 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+  <Product Id="*" Name="MPC-HC Rust" Language="1033" Version="$(var.ProductVersion)"
+           Manufacturer="MPC-HC Rust" UpgradeCode="1C07E80A-A8BB-4C0D-A9D1-3BFE906C8BD3">
+    <Package InstallerVersion="500" Compressed="yes" InstallScope="perMachine" Platform="x64" />
+    <MajorUpgrade Schedule="afterInstallInitialize" AllowSameVersionUpgrades="yes"
+                  DowngradeErrorMessage="A newer version of MPC-HC Rust is already installed." />
+    <MediaTemplate EmbedCab="yes" />
+    <Property Id="ARPCOMMENTS" Value="MPC-HC media player, rewritten in Rust." />
+    <!-- Use a normal all-users shortcut without a per-user registry key path. -->
+    <Property Id="DISABLEADVTSHORTCUTS" Value="1" />
+
+    <Directory Id="TARGETDIR" Name="SourceDir">
+      <Directory Id="ProgramFiles64Folder">
+        <Directory Id="INSTALLFOLDER" Name="MPC-HC Rust" />
+      </Directory>
+      <Directory Id="ProgramMenuFolder" />
+    </Directory>
+
+    <Feature Id="Main" Title="MPC-HC Rust" Level="1">
+      <ComponentGroupRef Id="PlayerFiles" />
+    </Feature>
+  </Product>
+
+  <Fragment>
+    <ComponentGroup Id="PlayerFiles" Directory="INSTALLFOLDER">
+      <Component Id="Player" Guid="*" Win64="yes">
+        <File Id="PlayerExe" Source="$(var.StageDir)\mpc-app.exe" KeyPath="yes">
+          <Shortcut Id="StartMenuLink" Directory="ProgramMenuFolder" Name="MPC-HC Rust"
+                    Advertise="yes" WorkingDirectory="INSTALLFOLDER" />
+        </File>
+      </Component>
+      <!-- Keep in sync with the pinned FFmpeg SDK in windows-release.yml. -->
+      <Component Id="AvCodec" Guid="*" Win64="yes">
+        <File Source="$(var.StageDir)\avcodec-62.dll" KeyPath="yes" />
+      </Component>
+      <Component Id="AvDevice" Guid="*" Win64="yes">
+        <File Source="$(var.StageDir)\avdevice-62.dll" KeyPath="yes" />
+      </Component>
+      <Component Id="AvFilter" Guid="*" Win64="yes">
+        <File Source="$(var.StageDir)\avfilter-11.dll" KeyPath="yes" />
+      </Component>
+      <Component Id="AvFormat" Guid="*" Win64="yes">
+        <File Source="$(var.StageDir)\avformat-62.dll" KeyPath="yes" />
+      </Component>
+      <Component Id="AvUtil" Guid="*" Win64="yes">
+        <File Source="$(var.StageDir)\avutil-60.dll" KeyPath="yes" />
+      </Component>
+      <Component Id="SwResample" Guid="*" Win64="yes">
+        <File Source="$(var.StageDir)\swresample-6.dll" KeyPath="yes" />
+      </Component>
+      <Component Id="SwScale" Guid="*" Win64="yes">
+        <File Source="$(var.StageDir)\swscale-9.dll" KeyPath="yes" />
+      </Component>
+    </ComponentGroup>
+  </Fragment>
+</Wix>
