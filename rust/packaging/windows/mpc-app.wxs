@@ -19,6 +19,12 @@
 
     <Feature Id="Main" Title="MPC-HC Rust" Level="1">
       <ComponentGroupRef Id="PlayerFiles" />
+      <ComponentRef Id="AssocVideoProgId" />
+      <ComponentRef Id="AssocAudioProgId" />
+      <ComponentRef Id="AssocApplication" />
+      <ComponentRef Id="AssocCapabilities" />
+      <ComponentRef Id="AssocRegisteredApplications" />
+      <ComponentRef Id="AssocContextMenu" />
     </Feature>
   </Product>
 
@@ -53,5 +59,145 @@
         <File Source="$(var.StageDir)\swscale-9.dll" KeyPath="yes" />
       </Component>
     </ComponentGroup>
+  </Fragment>
+
+  <!--
+    File associations without hijacking existing defaults.
+
+    We deliberately do NOT register HKCR\.<ext> (no WiX <Extension> element),
+    so the default handler of every existing file type is left untouched.
+    Instead we register:
+      * ProgIds HKCR\MPC-HCRust.Video / HKCR\MPC-HCRust.Audio with an open command
+      * HKCR\Applications\mpc-app.exe OpenWith registration + SupportedTypes
+      * a Default Programs capability (HKLM\SOFTWARE\MPC-HC Rust\Capabilities)
+        referenced from HKLM\SOFTWARE\RegisteredApplications, which puts the app
+        in Explorer "Open with" and Settings -> Apps -> Default apps
+      * a context-menu verb on HKCR\*\shell\MPC-HCRust
+  -->
+  <Fragment>
+    <DirectoryRef Id="INSTALLFOLDER">
+      <Component Id="AssocVideoProgId" Guid="5557d05e-15fd-4c26-bcf3-7bd64fc09b8c" Win64="yes">
+        <RegistryKey Root="HKCR" Key="MPC-HCRust.Video" ForceDeleteOnUninstall="yes">
+          <RegistryValue Type="string" Value="MPC-HC Rust Video File" KeyPath="yes" />
+          <RegistryValue Name="FriendlyTypeName" Type="string" Value="MPC-HC Rust Video File" />
+          <RegistryValue Name="AppUserModelID" Type="string" Value="MPC-HCRust.Video" />
+        </RegistryKey>
+        <RegistryKey Root="HKCR" Key="MPC-HCRust.Video\DefaultIcon" ForceDeleteOnUninstall="yes">
+          <RegistryValue Type="string" Value="[INSTALLFOLDER]mpc-app.exe,0" />
+        </RegistryKey>
+        <RegistryKey Root="HKCR" Key="MPC-HCRust.Video\shell\open\command" ForceDeleteOnUninstall="yes">
+          <RegistryValue Type="string" Value="&quot;[INSTALLFOLDER]mpc-app.exe&quot; &quot;%1&quot;" />
+        </RegistryKey>
+      </Component>
+
+      <Component Id="AssocAudioProgId" Guid="48a8fa3a-ff39-4054-9444-8bb3cfbb32c1" Win64="yes">
+        <RegistryKey Root="HKCR" Key="MPC-HCRust.Audio" ForceDeleteOnUninstall="yes">
+          <RegistryValue Type="string" Value="MPC-HC Rust Audio File" KeyPath="yes" />
+          <RegistryValue Name="FriendlyTypeName" Type="string" Value="MPC-HC Rust Audio File" />
+          <RegistryValue Name="AppUserModelID" Type="string" Value="MPC-HCRust.Audio" />
+        </RegistryKey>
+        <RegistryKey Root="HKCR" Key="MPC-HCRust.Audio\DefaultIcon" ForceDeleteOnUninstall="yes">
+          <RegistryValue Type="string" Value="[INSTALLFOLDER]mpc-app.exe,0" />
+        </RegistryKey>
+        <RegistryKey Root="HKCR" Key="MPC-HCRust.Audio\shell\open\command" ForceDeleteOnUninstall="yes">
+          <RegistryValue Type="string" Value="&quot;[INSTALLFOLDER]mpc-app.exe&quot; &quot;%1&quot;" />
+        </RegistryKey>
+      </Component>
+
+      <!-- OpenWith registration for the executable (no extension keys touched). -->
+      <Component Id="AssocApplication" Guid="c22178b7-83fd-4a10-bec7-73cc4d425925" Win64="yes">
+        <RegistryKey Root="HKCR" Key="Applications\mpc-app.exe" ForceDeleteOnUninstall="yes">
+          <RegistryValue Type="string" Value="MPC-HC Rust" />
+          <RegistryValue Name="FriendlyAppName" Type="string" Value="MPC-HC Rust" KeyPath="yes" />
+          <RegistryValue Name="ApplicationCompany" Type="string" Value="MPC-HC Rust" />
+        </RegistryKey>
+        <RegistryKey Root="HKCR" Key="Applications\mpc-app.exe\DefaultIcon" ForceDeleteOnUninstall="yes">
+          <RegistryValue Type="string" Value="[INSTALLFOLDER]mpc-app.exe,0" />
+        </RegistryKey>
+        <RegistryKey Root="HKCR" Key="Applications\mpc-app.exe\shell\open\command" ForceDeleteOnUninstall="yes">
+          <RegistryValue Type="string" Value="&quot;[INSTALLFOLDER]mpc-app.exe&quot; &quot;%1&quot;" />
+        </RegistryKey>
+        <RegistryKey Root="HKCR" Key="Applications\mpc-app.exe\SupportedTypes" ForceDeleteOnUninstall="yes">
+          <RegistryValue Name=".3gp" Type="string" Value="" />
+          <RegistryValue Name=".aac" Type="string" Value="" />
+          <RegistryValue Name=".avi" Type="string" Value="" />
+          <RegistryValue Name=".flac" Type="string" Value="" />
+          <RegistryValue Name=".flv" Type="string" Value="" />
+          <RegistryValue Name=".m2ts" Type="string" Value="" />
+          <RegistryValue Name=".m4a" Type="string" Value="" />
+          <RegistryValue Name=".m4v" Type="string" Value="" />
+          <RegistryValue Name=".mkv" Type="string" Value="" />
+          <RegistryValue Name=".mov" Type="string" Value="" />
+          <RegistryValue Name=".mp3" Type="string" Value="" />
+          <RegistryValue Name=".mp4" Type="string" Value="" />
+          <RegistryValue Name=".mpeg" Type="string" Value="" />
+          <RegistryValue Name=".mpg" Type="string" Value="" />
+          <RegistryValue Name=".ogg" Type="string" Value="" />
+          <RegistryValue Name=".ogm" Type="string" Value="" />
+          <RegistryValue Name=".opus" Type="string" Value="" />
+          <RegistryValue Name=".ts" Type="string" Value="" />
+          <RegistryValue Name=".wav" Type="string" Value="" />
+          <RegistryValue Name=".webm" Type="string" Value="" />
+          <RegistryValue Name=".wma" Type="string" Value="" />
+          <RegistryValue Name=".wmv" Type="string" Value="" />
+        </RegistryKey>
+      </Component>
+
+      <!-- Default Programs capability: Settings -> Default apps + Open with list. -->
+      <Component Id="AssocCapabilities" Guid="6424adee-ffd0-4e89-8d53-abb4c859752f" Win64="yes">
+        <RegistryKey Root="HKLM" Key="SOFTWARE\MPC-HC Rust\Capabilities" ForceDeleteOnUninstall="yes">
+          <RegistryValue Name="ApplicationName" Type="string" Value="MPC-HC Rust" KeyPath="yes" />
+          <RegistryValue Name="ApplicationDescription" Type="string"
+                         Value="MPC-HC media player, rewritten in Rust." />
+          <RegistryValue Name="ApplicationIcon" Type="string" Value="[INSTALLFOLDER]mpc-app.exe,0" />
+        </RegistryKey>
+        <RegistryKey Root="HKLM" Key="SOFTWARE\MPC-HC Rust\Capabilities\FileAssociations"
+                     ForceDeleteOnUninstall="yes">
+          <RegistryValue Name=".3gp" Type="string" Value="MPC-HCRust.Video" />
+          <RegistryValue Name=".avi" Type="string" Value="MPC-HCRust.Video" />
+          <RegistryValue Name=".flv" Type="string" Value="MPC-HCRust.Video" />
+          <RegistryValue Name=".m2ts" Type="string" Value="MPC-HCRust.Video" />
+          <RegistryValue Name=".m4v" Type="string" Value="MPC-HCRust.Video" />
+          <RegistryValue Name=".mkv" Type="string" Value="MPC-HCRust.Video" />
+          <RegistryValue Name=".mov" Type="string" Value="MPC-HCRust.Video" />
+          <RegistryValue Name=".mp4" Type="string" Value="MPC-HCRust.Video" />
+          <RegistryValue Name=".mpeg" Type="string" Value="MPC-HCRust.Video" />
+          <RegistryValue Name=".mpg" Type="string" Value="MPC-HCRust.Video" />
+          <RegistryValue Name=".ogm" Type="string" Value="MPC-HCRust.Video" />
+          <RegistryValue Name=".ts" Type="string" Value="MPC-HCRust.Video" />
+          <RegistryValue Name=".webm" Type="string" Value="MPC-HCRust.Video" />
+          <RegistryValue Name=".wmv" Type="string" Value="MPC-HCRust.Video" />
+          <RegistryValue Name=".aac" Type="string" Value="MPC-HCRust.Audio" />
+          <RegistryValue Name=".flac" Type="string" Value="MPC-HCRust.Audio" />
+          <RegistryValue Name=".m4a" Type="string" Value="MPC-HCRust.Audio" />
+          <RegistryValue Name=".mp3" Type="string" Value="MPC-HCRust.Audio" />
+          <RegistryValue Name=".ogg" Type="string" Value="MPC-HCRust.Audio" />
+          <RegistryValue Name=".opus" Type="string" Value="MPC-HCRust.Audio" />
+          <RegistryValue Name=".wav" Type="string" Value="MPC-HCRust.Audio" />
+          <RegistryValue Name=".wma" Type="string" Value="MPC-HCRust.Audio" />
+        </RegistryKey>
+        <!-- Remove the parent key too; only values we own live under it. -->
+        <RegistryKey Root="HKLM" Key="SOFTWARE\MPC-HC Rust" ForceDeleteOnUninstall="yes" />
+      </Component>
+
+      <!-- Shared key: only our value is removed on uninstall (no ForceDelete). -->
+      <Component Id="AssocRegisteredApplications" Guid="997909ec-a91b-4bd9-9839-77822f42efaf" Win64="yes">
+        <RegistryKey Root="HKLM" Key="SOFTWARE\RegisteredApplications">
+          <RegistryValue Name="MPC-HC Rust" Type="string"
+                         Value="SOFTWARE\MPC-HC Rust\Capabilities" KeyPath="yes" />
+        </RegistryKey>
+      </Component>
+
+      <!-- Explorer context menu: "Play with MPC-HC Rust" on files. -->
+      <Component Id="AssocContextMenu" Guid="3d1f164f-5529-47f2-bd2e-8e2f4c153eec" Win64="yes">
+        <RegistryKey Root="HKCR" Key="*\shell\MPC-HCRust" ForceDeleteOnUninstall="yes">
+          <RegistryValue Type="string" Value="Play with MPC-HC Rust" KeyPath="yes" />
+          <RegistryValue Name="Icon" Type="string" Value="[INSTALLFOLDER]mpc-app.exe,0" />
+        </RegistryKey>
+        <RegistryKey Root="HKCR" Key="*\shell\MPC-HCRust\command" ForceDeleteOnUninstall="yes">
+          <RegistryValue Type="string" Value="&quot;[INSTALLFOLDER]mpc-app.exe&quot; &quot;%1&quot;" />
+        </RegistryKey>
+      </Component>
+    </DirectoryRef>
   </Fragment>
 </Wix>
