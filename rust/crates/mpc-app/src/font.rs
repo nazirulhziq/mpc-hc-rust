@@ -77,8 +77,36 @@ const GLYPHS: &[(char, [u8; 7])] = &[
     ('x', [0, 0, 17, 10, 4, 10, 17]),
     ('y', [0, 0, 17, 17, 15, 1, 14]),
     ('z', [0, 0, 31, 2, 4, 8, 31]),
+    ('<', [2, 4, 8, 16, 8, 4, 2]),
+    ('>', [8, 4, 2, 1, 2, 4, 8]),
+    ('|', [4, 4, 4, 4, 4, 4, 4]),
+    ('▶', [16, 24, 28, 30, 28, 24, 16]),
+    ('⏸', [27, 27, 27, 27, 27, 27, 27]),
+    ('⏹', [0, 31, 31, 31, 31, 31, 0]),
+    ('▭', [0, 31, 17, 17, 17, 17, 31]),
 ];
 const UNKNOWN: [u8; 7] = [14, 17, 1, 2, 4, 0, 4];
+
+/// Width in pixels of `text` at `scale`.
+pub(crate) fn text_width(text: &str, scale: usize) -> usize {
+    text.chars().count() * GLYPH_WIDTH * scale
+}
+
+/// Shorten `text` (appending "..") so it fits within `max_px` at `scale`.
+pub(crate) fn fit_text(text: &str, max_px: usize, scale: usize) -> String {
+    let char_px = GLYPH_WIDTH * scale.max(1);
+    let max_chars = max_px / char_px;
+    let count = text.chars().count();
+    if count <= max_chars {
+        return text.to_string();
+    }
+    if max_chars <= 2 {
+        return text.chars().take(max_chars).collect();
+    }
+    let mut out: String = text.chars().take(max_chars - 2).collect();
+    out.push_str("..");
+    out
+}
 
 pub(crate) struct Canvas<'a> {
     pixels: &'a mut [u32],

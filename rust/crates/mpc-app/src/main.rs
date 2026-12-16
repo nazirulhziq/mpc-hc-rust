@@ -14,11 +14,14 @@
 //! `mpc-player` state machine, pulls decoded audio into a `SampleRing` that the
 //! audio callback drains, and advances video frames up to the clock position.
 
+mod chrome;
 mod controls;
 mod diagnostics;
 mod font;
 mod idle;
+mod menu;
 mod osd;
+mod panel;
 mod playlist;
 
 use std::cell::RefCell;
@@ -46,6 +49,7 @@ mod subtitle_render;
 
 use diagnostics::{report_error, write as diagnostic};
 use font::Canvas;
+use menu::Action;
 use osd::Osd;
 use playlist::{Direction, Playlist};
 
@@ -112,6 +116,8 @@ struct App {
     playlist: Playlist,
     dropped: Vec<PathBuf>,
     osd: Osd,
+    chrome: chrome::Chrome,
+    exit_requested: bool,
     last_title: Instant,
     drain: Vec<f32>,
 }
@@ -171,6 +177,8 @@ impl App {
             playlist: Playlist::default(),
             dropped: Vec::new(),
             osd: Osd::default(),
+            chrome: chrome::Chrome::default(),
+            exit_requested: false,
             last_title: Instant::now() - Duration::from_secs(5),
             drain: vec![0.0; 4096],
         }
@@ -256,7 +264,7 @@ impl App {
         event_loop.exit();
     }
 
-    fn seek_relative(&mut self, delta_ms: i64) {
+    pub(crate) fn seek_relative(&mut self, delta_ms: i64) {
         if self.player.state() == PlayState::Empty {
             return;
         }
@@ -269,7 +277,7 @@ impl App {
         self.seek_to(TimeMs(target), now);
     }
 
-    fn seek_to(&mut self, target: TimeMs, now: i64) {
+    pub(crate) fn seek_to(&mut self, target: TimeMs, now: i64) {
         match self.player.seek(target, now) {
             Ok(()) => {
                 self.reset_output();
@@ -279,7 +287,7 @@ impl App {
         }
     }
 
-    fn reset_output(&mut self) {
+    pub(crate) fn reset_output(&mut self) {
         if let Some(sink) = &self.sink {
             sink.clear();
         }
@@ -421,6 +429,7 @@ impl App {
             return Ok(());
         };
         let _ = self.context.as_ref();
+        let now = now_ms();
         let size = window.inner_size();
         let (Some(w), Some(h)) = (NonZeroU32::new(size.width), NonZeroU32::new(size.height)) else {
             return Ok(());
@@ -429,10 +438,17 @@ impl App {
         let mut buffer = surface.buffer_mut()?;
         let dw = size.width as usize;
         let dh = size.height as usize;
+        let fullscreen = window.fullscreen().is_some();
+        let chrome_visible = !fullscreen
+            || self.osd.visible(now)
+            || self.chrome.menu.is_open()
+            || self.chrome.panel.is_open();
+        let layout = chrome::Layout::compute(dw, dh, fullscreen, chrome_visible);
+        buffer.fill(0);
         let frame = self
             .current
             .as_ref()
-            .filter(|f| f.width != 0 && f.height != 0);
+            .filter(|f| f.width != 0 && f.height != 0 && layout.video.w > 0 && layout.video.h > 0);
         if let Some(frame) = frame {
             let sw = frame.width as usize;
             let sh = frame.height as usize;
@@ -444,14 +460,16 @@ impl App {
                 copy
             });
             let rgba = &composited.as_ref().unwrap_or(frame).rgba;
-            buffer.fill(0);
-            // Fit inside the window preserving the video's aspect ratio
-            // (letterbox for wide video, pillarbox for vertical video).
-            let (ox, oy, tw, th) = fit_rect(dw, dh, sw, sh);
+            // Fit inside the video area preserving the video's aspect ratio
+            // (letterbox for wide video, pillarbox for vertical video). The
+            // windowed chrome bars never cover the picture.
+            let (ox, oy, tw, th) = fit_rect(layout.video.w, layout.video.h, sw, sh);
+            let vx = layout.video.x;
+            let vy = layout.video.y;
             for y in 0..th {
                 let sy = (y * sh / th).min(sh - 1);
                 let row_src = sy * sw * 4;
-                let row_dst = (oy + y) * dw + ox;
+                let row_dst = (vy + oy + y) * dw + vx + ox;
                 for x in 0..tw {
                     let sx = (x * sw / tw).min(sw - 1);
                     let i = row_src + sx * 4;
@@ -459,28 +477,42 @@ impl App {
                     buffer[row_dst + x] = ((r as u32) << 16) | ((g as u32) << 8) | b as u32;
                 }
             }
-        } else {
-            buffer.fill(0);
         }
-        let now = now_ms();
+        let play_state = self.player.state();
+        let position_ms = self.player.position_at(now).as_ms();
+        let duration_ms = self.player.duration().map(TimeMs::as_ms);
+        let volume = self.player.volume();
+        let muted = self.player.is_muted();
+        let rate = self.player.rate();
+        let video_size = self.current.as_ref().map(|f| (f.width, f.height));
         let mut canvas = Canvas::new(&mut buffer, dw, dh);
-        if self.player.state() == PlayState::Empty {
-            idle::draw(&mut canvas, window);
-        } else {
-            self.playlist.draw(&mut canvas);
-            self.osd.draw(
-                &mut canvas,
-                now,
-                self.player.position_at(now).as_ms(),
-                self.player.duration().map(TimeMs::as_ms),
-            );
+        if play_state == PlayState::Empty {
+            idle::draw(&mut canvas, window, layout.video);
+        } else if self.playlist.visible {
+            self.playlist.draw(&mut canvas, layout.video);
+        }
+        if chrome_visible {
+            let view = chrome::ChromeView {
+                layout: &layout,
+                state: &self.chrome,
+                play_state,
+                position_ms,
+                duration_ms,
+                volume,
+                muted,
+                rate,
+                video_size,
+                name: &self.name,
+            };
+            chrome::draw(&mut canvas, &view);
         }
         buffer.present()?;
+        self.osd.note_drawn(now, chrome_visible && fullscreen);
         if !self.window_ready {
             self.window_ready = true;
             diagnostic(format_args!("window ready"));
         }
-        if frame.is_some() && !self.presented_video {
+        if self.current.is_some() && !self.presented_video {
             self.presented_video = true;
             diagnostic(format_args!("first video frame presented"));
         }
@@ -555,6 +587,9 @@ impl ApplicationHandler for App {
         self.context = Some(context);
         self.surface = Some(surface);
         self.osd.reveal(now_ms());
+        if self.chrome.settings.fullscreen_on_start {
+            window.set_fullscreen(Some(winit::window::Fullscreen::Borderless(None)));
+        }
         window.request_redraw();
         self.window = Some(window);
     }
@@ -584,25 +619,29 @@ impl ApplicationHandler for App {
                 self.osd.reveal(now);
                 self.request_redraw();
                 match code {
-                    KeyCode::Escape | KeyCode::KeyQ => event_loop.exit(),
-                    KeyCode::Space => self.toggle_playback(now),
-                    KeyCode::ArrowLeft => self.seek_relative(-SEEK_STEP_MS),
-                    KeyCode::ArrowRight => self.seek_relative(SEEK_STEP_MS),
+                    KeyCode::Escape => {
+                        if self.chrome.panel.is_open() {
+                            self.chrome.panel.close();
+                            self.chrome.settings.persist();
+                        } else if !self.chrome.menu.escape() {
+                            event_loop.exit();
+                        }
+                    }
+                    KeyCode::KeyQ => event_loop.exit(),
+                    KeyCode::Space => self.dispatch(Action::TogglePlay, now),
+                    KeyCode::ArrowLeft => self.dispatch(Action::SeekRelative(-SEEK_STEP_MS), now),
+                    KeyCode::ArrowRight => self.dispatch(Action::SeekRelative(SEEK_STEP_MS), now),
                     KeyCode::ArrowUp => self.change_volume(VOLUME_STEP),
                     KeyCode::ArrowDown => self.change_volume(-VOLUME_STEP),
-                    KeyCode::KeyV => self.subtitles.toggle(),
-                    KeyCode::KeyC => self.subtitles.cycle(),
-                    KeyCode::KeyF => self.fullscreen(),
-                    KeyCode::KeyN => self.switch_track(Direction::Next),
-                    KeyCode::KeyP => self.switch_track(Direction::Previous),
-                    KeyCode::KeyL => self.playlist.visible = !self.playlist.visible,
-                    #[cfg(any(windows, target_os = "linux"))]
-                    KeyCode::KeyO => self.pick_files(),
-                    KeyCode::KeyM => {
-                        self.player.toggle_mute();
-                        self.muted
-                            .store(i32::from(self.player.is_muted()), Ordering::Relaxed);
-                    }
+                    KeyCode::KeyV => self.dispatch(Action::SubtitleToggle, now),
+                    KeyCode::KeyC => self.dispatch(Action::SubtitleCycle, now),
+                    KeyCode::KeyF => self.dispatch(Action::ToggleFullscreen, now),
+                    KeyCode::KeyN => self.dispatch(Action::NextTrack, now),
+                    KeyCode::KeyP => self.dispatch(Action::PreviousTrack, now),
+                    KeyCode::KeyL => self.dispatch(Action::TogglePlaylist, now),
+                    KeyCode::KeyO => self.dispatch(Action::OpenFile, now),
+                    KeyCode::KeyM => self.dispatch(Action::ToggleMute, now),
+                    KeyCode::KeyS => self.dispatch(Action::Stop, now),
                     _ => {}
                 }
             }
@@ -623,6 +662,10 @@ impl ApplicationHandler for App {
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        if self.exit_requested {
+            event_loop.exit();
+            return;
+        }
         if !self.dropped.is_empty() {
             let paths = std::mem::take(&mut self.dropped);
             if let Err(e) = self.open_files(paths) {
@@ -635,9 +678,10 @@ impl ApplicationHandler for App {
         }
         event_loop.set_control_flow(ControlFlow::Poll);
         let now = now_ms();
+        self.tick_pointer(now);
         let action = self.osd.tick(now);
-        self.mouse_action(action, now);
-        if !self.osd.dragging() {
+        self.click_action(action, now);
+        if !self.chrome.dragging_seek() {
             let state = self.player.state();
             self.player.tick(now);
             if state != PlayState::Ended && self.player.state() == PlayState::Ended {

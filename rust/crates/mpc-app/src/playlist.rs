@@ -1,5 +1,6 @@
 use std::path::{Path, PathBuf};
 
+use crate::chrome::Rect;
 use crate::font::{Canvas, GLYPH_WIDTH};
 
 #[derive(Clone, Copy)]
@@ -41,24 +42,26 @@ impl Playlist {
         })
     }
 
-    pub(crate) fn draw(&self, canvas: &mut Canvas<'_>) {
+    pub(crate) fn draw(&self, canvas: &mut Canvas<'_>, area: Rect) {
         if !self.visible {
             return;
         }
         const SCALE: usize = 2;
         const PAD: usize = 8;
         const ROW: usize = 22;
-        let width = canvas.width.saturating_sub(PAD * 2).min(480);
-        let count = (canvas.height / 2).saturating_sub(PAD * 3) / ROW;
+        let width = area.w.saturating_sub(PAD * 2).min(480);
+        let count = (area.h / 2).saturating_sub(PAD * 3) / ROW;
         let count = count.min(self.paths.len());
         if width <= PAD * 2 || count == 0 {
             return;
         }
         let first = (self.current + 1).saturating_sub(count);
         let max_chars = (width - PAD * 2) / (GLYPH_WIDTH * SCALE);
-        canvas.shade(PAD, PAD, width, PAD * 2 + count * ROW);
+        let base_x = area.x + PAD;
+        let base_y = area.y + PAD;
+        canvas.shade(base_x, base_y, width, PAD * 2 + count * ROW);
         for i in first..first + count {
-            let y = PAD * 2 + (i - first) * ROW;
+            let y = base_y + PAD + (i - first) * ROW;
             let path = self.path(i);
             let name = path
                 .file_name()
@@ -66,12 +69,12 @@ impl Playlist {
                 .to_string_lossy();
             let label: String = name.chars().take(max_chars).collect();
             let color = if i == self.current {
-                canvas.fill(PAD, y, width, ROW, 0x245578);
+                canvas.fill(base_x, y, width, ROW, 0x245578);
                 0xffffff
             } else {
                 0xd8d8d8
             };
-            canvas.text(PAD * 2, y + 4, &label, SCALE, color);
+            canvas.text(base_x + PAD, y + 4, &label, SCALE, color);
         }
     }
 }

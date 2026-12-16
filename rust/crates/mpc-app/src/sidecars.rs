@@ -40,6 +40,26 @@ impl Sidecars {
         self.enabled = !self.enabled;
     }
 
+    pub(crate) fn is_enabled(&self) -> bool {
+        self.enabled
+    }
+
+    pub(crate) fn set_enabled(&mut self, enabled: bool) {
+        self.enabled = enabled;
+    }
+
+    /// Add an externally picked subtitle file and make it the active track.
+    pub(crate) fn add_file(&mut self, path: PathBuf) -> bool {
+        if !path.is_file() {
+            return false;
+        }
+        self.files.push(path);
+        self.selected = self.files.len() - 1;
+        self.enabled = true;
+        self.reload();
+        true
+    }
+
     pub(crate) fn update(&mut self, position_ms: i64) -> bool {
         self.next_text.clear();
         if let (true, Some(cues)) = (self.enabled, &self.cues) {
