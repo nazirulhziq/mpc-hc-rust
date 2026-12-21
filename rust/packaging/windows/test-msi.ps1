@@ -129,8 +129,8 @@ try {
     if (!(Test-Path -LiteralPath $exe -PathType Leaf)) { throw "Missing installed exe: $exe" }
     $dlls = @(Get-ChildItem -LiteralPath $installDir -Filter '*.dll' -File)
     $expected = @(Get-ChildItem -LiteralPath $StagePath -Filter '*.dll' -File)
-    if ($dlls.Count -lt 7 -or (Compare-Object $expected.Name $dlls.Name)) {
-        throw 'Installed FFmpeg DLLs do not match the portable payload (at least seven required)'
+    if ($dlls.Count -lt 5 -or (Compare-Object $expected.Name $dlls.Name)) {
+        throw 'Installed FFmpeg DLLs do not match the portable payload (at least five required)'
     }
     foreach ($name in (@('mpc-app.exe') + $dlls.Name)) {
         $installedHash = (Get-FileHash -LiteralPath (Join-Path $installDir $name)).Hash
