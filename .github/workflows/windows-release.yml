@@ -50,7 +50,11 @@ jobs:
           $dist = Join-Path $env:GITHUB_WORKSPACE 'dist\mpc-app-windows-x64'
           New-Item -ItemType Directory -Force -Path $dist | Out-Null
           Copy-Item (Join-Path $env:GITHUB_WORKSPACE 'rust\target\release\mpc-app.exe') $dist
-          Get-ChildItem (Join-Path $env:FFMPEG_DIR 'bin') -Filter *.dll | ForEach-Object { Copy-Item $_.FullName $dist }
+          # Ship only the FFmpeg libraries the player links (avcodec, avformat,
+          # avutil, swresample, swscale); avfilter/avdevice alone are ~43 MB and unused.
+          Get-ChildItem (Join-Path $env:FFMPEG_DIR 'bin') -Filter *.dll | Where-Object {
+            $_.Name -notmatch '^(avfilter|avdevice)-'
+          } | ForEach-Object { Copy-Item $_.FullName $dist }
           $bin = Join-Path $env:GITHUB_WORKSPACE 'rust\target\release\mpc-app.exe'
           $bytes = [System.IO.File]::ReadAllBytes($bin)
           $size = [math]::Round($bytes.Length / 1MB, 1)

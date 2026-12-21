@@ -9,7 +9,13 @@ STAGE="$DIST/mpc-app-linux-x64"
 rm -rf "$STAGE" "$DIST/debroot"
 mkdir -p "$STAGE/bin" "$STAGE/lib"
 cp target/release/mpc-app "$STAGE/bin/mpc-app"
-cp -a "$FFMPEG_DIR"/lib/lib*.so* "$STAGE/lib/"
+# Only the FFmpeg libraries the player links; avfilter/avdevice are unused.
+for f in "$FFMPEG_DIR"/lib/lib*.so*; do
+  case "$(basename "$f")" in
+    libavfilter*|libavdevice*) continue ;;
+  esac
+  cp -a "$f" "$STAGE/lib/"
+done
 strip "$STAGE/bin/mpc-app" || true
 tar -czf "$DIST/mpc-app-linux-x64.tar.gz" -C "$DIST" mpc-app-linux-x64
 
