@@ -1,94 +1,160 @@
-# Media Player Classic - Home Cinema
+# MPC-HC Rust
 
-[![GitHub Tag](https://img.shields.io/github/tag/mpc-hc/mpc-hc.svg?label=version)](https://github.com/mpc-hc/mpc-hc)
-[![Coverity Scan Build Status](https://img.shields.io/coverity/scan/259.svg)](https://scan.coverity.com/projects/259)
+A **Rust rewrite of Media Player Classic – Home Cinema** for Windows and Linux
+(Zorin OS / Ubuntu). Same player, same classic chrome, same muscle memory — rewritten
+from scratch in Rust on winit + softbuffer + FFmpeg + CPAL.
 
+Current release: **v0.9.0** — see [Releases](https://github.com/nazirulhziq/mpc-hc-rust/releases).
 
-Media Player Classic - Home Cinema (MPC-HC) is a free and open-source (OSS) video
-and audio player for Windows. MPC-HC is based on the original Guliverkli project
-and contains many additional features and bug fixes.
+![MPC-HC Rust playing a clip on Windows](docs/images/player-windows.png)
 
-We are in dire need of new developers of any kind. If you can code a little, or you can create
-logos for the player and images for the file associations, or you can create/maintain the main
-website, please join our IRC channel and talk to us. Any help is always appreciated.
+GPL-2.0-or-later (`rust/Cargo.toml`). The upstream C++ tree is still in this repository
+(`src/`, `include/`, `lib/`, GPL-3.0 per `COPYING.txt`) as the reference for behaviour; the
+Rust app lives in [`rust/`](rust/) and is what ships.
 
-Find some easy ticket on our Trac, fix the problem, send a [pull request](https://github.com/mpc-hc/mpc-hc/pulls),
-or post the patch on [Trac](https://trac.mpc-hc.org/) or come on IRC and we'll review it for you.
-See [CONTRIBUTING.md](/CONTRIBUTING.md) for more info.
+## Download
 
-*We care about keeping an open project open and free for contributions wherever they may come from.*
+| Platform | Package |
+| --- | --- |
+| Windows (x64) | `mpc-app_<version>_x64_en-US.msi` (installer, file associations) or `mpc-app-windows-x64.zip` (portable) |
+| Linux (x64) | `mpc-app_<version>_amd64.deb` or `mpc-app-linux-x64.tar.gz` (portable) |
 
+FFmpeg shared libraries are bundled — no system FFmpeg, no Rust toolchain needed.
+Linux install and runtime dependencies: see [ZORIN.md](ZORIN.md).
 
-## Main Features
+## What it does
 
-* Option to remove [tearing](https://en.wikipedia.org/wiki/Screen_tearing)
-* Support for modern Windows versions, including a 64-bit build
-* Support for [EVR/EVR CP](https://en.wikipedia.org/wiki/Media_Foundation#Enhanced_Video_Renderer) (Enhanced Video Renderer)
-* Supports most types of [subtitles](https://en.wikipedia.org/wiki/Subtitle_%28captioning%29#Subtitle_formats)
-  including [BluRay](https://en.wikipedia.org/wiki/Blu-ray_Disc) .sup files
-* Playback and recording of television programs, if a supported
-  [TV tuner card](https://en.wikipedia.org/wiki/TV_tuner_card) is installed
-* [OSD info (On Screen Display)](https://en.wikipedia.org/wiki/On-screen_display)
-* Multi-Monitor support
-* Various [pixel shaders](https://en.wikipedia.org/wiki/Shader#Pixel_shaders)
-* [Color management](https://en.wikipedia.org/wiki/Color_management)
-* 42 translations available
+**Chrome — classic MPC-HC layout**
 
+- Menu bar: `File · View · Play · Navigate · Favourites · Subtitle · Options · Help`,
+  dropdowns with hover highlight. When the window is narrow the titles compact to
+  `File · View · Play · Nav · Fav · Sub · Opt · Help` and padding shrinks, so nothing
+  overlaps while resizing. Hit targets always match the drawn labels.
+- Thin **seek strip** above the transport row: progress track, knob, `mm:ss / mm:ss`
+  readout. Hovering the *track* shows a time bubble at the cursor position and a marker
+  on the bar; hovering the volume slider does not.
+- Transport row underneath: `play · pause · stop · |◀ prev · ◀◀ back · ▶▶ forward · ▶| next · step`,
+  then the volume icon + slider and fullscreen on the right. No open-folder button in the
+  toolbar — use `File → Open` or **O**.
+- The active transport state is highlighted (pause glows while playing, play glows while
+  paused); clicking the video shows a translucent **ghost play/pause disc** that fades out.
+- Volume: **one** speaker icon on the slider head that doubles as the mute toggle
+  (mute = speaker with ×); arcs follow the level (3 / 2 / 1 / 0).
+- Title bar shows just the media name (`clip.mp4`) or `MPC-HC Rust` when idle.
+- Fonts: Inter TTF rasterised through `ab_glyph`, sized in system-DPI-scaled units so the
+  UI follows Windows/Linux display scaling.
+- Status bar ("stats for nerds") is **hidden by default**; enable it in
+  `Options → Settings → Show status bar (stats)`.
+- Right-click context menu on the video (play/pause, stop, seek, fullscreen, subtitle,
+  properties, …).
+- Appearance: `Options → Settings` — dark / mid / light / midnight themes, five accent
+  colours, and the app icon picker.
 
-## System Requirements
+**Playback**
 
-* An SSE2-capable CPU
-* Windows Vista, 7, 8, 8.1, 10 32-bit/64-bit
+- FFmpeg software decode for video and audio, one demuxer per stream; seeking keeps the
+  last decoded frame on screen until the next one is ready (no black flash).
+- Clock-paced audio output through CPAL (WASAPI on Windows, ALSA/Pulse on Linux) with a
+  look-ahead ring buffer, stream-rate/format detection, and lossless integer ring.
+- **Volume and mute are applied live in the audio callback** with a ~20 ms ramp — the
+  click lands on the next audio buffer instead of waiting for queued samples to drain.
+- Window auto-fits the video's true aspect ratio on open (and re-fits to the actual decoded
+  frame, so rotated/anamorphic clips don't keep letterbox/pillarbox bars), re-centres itself
+  above the taskbar, and keeps decoding during live resize — the picture keeps moving while
+  you drag the border. Minimum window size is 300×200.
+- Vertical, square and ultrawide clips are fitted, never zoomed/cropped.
+- Playlist, fullscreen, chapters, OSD messages, subtitle sidecar loading (`filename.srt`,
+  etc.) with cycle/toggle, embedded subtitles decoded in mkv/mp4/mov.
+- Drag & drop and `Open with`; command-line paths (several paths form a playlist).
 
+**Updates**
 
-## Links
+- `Options → Settings → Check for updates automatically` queries the GitHub
+  `releases/latest` endpoint at startup and pops the About panel when a newer tag exists.
+- `Help → About → Check for updates` does the same on demand.
+- **Seamless install:** pressing Download downloads the right asset (`.msi` / `.deb` /
+  tarball) to the temp directory and runs it — `msiexec /i <msi> /passive /norestart` on
+  Windows (the app exits so the MSI can replace the binaries), `xdg-open` on Linux. No
+  browser round-trip.
+- All helper processes (update check, download) are spawned with `CREATE_NO_WINDOW`, so no
+  console window ever flashes on screen.
 
-* [Website](https://mpc-hc.org/)
-* [Source code](https://github.com/mpc-hc)
-* [Support Trac](https://trac.mpc-hc.org/)
-* IRC Channel: [#mpc-hc](https://webchat.freenode.net/?randomnick=1&channels=mpc-hc&prompt=1&uio=d4)
-  / [#mpc-hc-dev](https://webchat.freenode.net/?randomnick=1&channels=mpc-hc-dev&prompt=1&uio=d4) at [Freenode](https://freenode.net/)
-* [Donations](https://mpc-hc.org/donate/)
-* [Translations](https://www.transifex.com/mpc-hc/mpc-hc/)
+## Controls
 
+| Key | Action |
+| --- | --- |
+| Space | Play / pause |
+| ← / → | Seek ∓5 s |
+| ↑ / ↓ | Volume ±5 |
+| M | Mute |
+| S | Stop |
+| N / P | Next / previous in playlist |
+| L | Toggle playlist |
+| V / C | Toggle / cycle subtitles |
+| F | Fullscreen |
+| O | Open media |
+| Esc / Q | Exit |
 
-For the people involved in the development, see [Authors.txt](/docs/Authors.txt).
+## Building from source
 
-MPC-HC's code is licensed under [GPL v3](/COPYING.txt).
+```sh
+cd rust
+cargo test --workspace        # 131 app tests + crate tests
+cargo clippy --all-targets -- -D warnings
+cargo build --release -p mpc-app
+```
 
-Translations are done by various translators (see [Authors.txt](/docs/Authors.txt)).
+**Windows** — MSVC toolchain, Rust stable, LLVM/libclang (bindgen), and the pinned BtbN
+FFmpeg shared SDK used by CI: set `FFMPEG_DIR` to the SDK root, put its `bin` on `PATH`,
+and install WiX for the MSI. `.github/workflows/windows-release.yml` builds the MSI, zip and
+runs the smoke launch; `.github/workflows/linux-release.yml` builds the `.deb` and tarball.
 
+**Linux / Zorin** — `libasound2-dev`, `pkg-config`, `clang`/`libclang-dev`, plus
+`ffmpeg` dev packages or a shared FFmpeg SDK:
 
-## Third-party code
+```sh
+export FFMPEG_DIR=/path/to/ffmpeg-sdk
+export LD_LIBRARY_PATH="$FFMPEG_DIR/lib"
+export BINDGEN_EXTRA_CLANG_ARGS="-I/usr/include -I/usr/include/x86_64-linux-gnu"
+cargo build --release -p mpc-app
+```
 
-MPC-HC makes use of the following third-party code:
+Release workflows fail if the tagged version does not match `rust/Cargo.toml`, so a release
+is always exactly one version. See `.github/workflows/rust.yml` (workspace tests on Windows
+and Ubuntu), `windows-release.yml`, `linux-release.yml`. Smoke screenshots from the CI run
+are published as workflow artifacts (this README's screenshot comes from one).
 
-| Project           | License                   | Website           |
-| ----------------- | ------------------------- | ----------------- |
-| bs2b              | MIT License               | <http://bs2b.sourceforge.net> |
-| CSizingControlBar | -                         | <http://www.datamekanix.com/sizecbar/> |
-| LAV Filters       | GPLv2+                    | <https://github.com/Nevcairiel/LAVFilters> |
-| libdivide         | zlib License              | <http://libdivide.com/> |
-| Little CMS        | MIT License               | <http://www.littlecms.com/> |
-| Logitech SDK      | -                         | - |
-| MediaInfoLib      | Simplified BSD License    | <https://mediaarea.net/MediaInfo> |
-| MinHook           | Simplified BSD License    | <https://github.com/TsudaKageyu/minhook> |
-| MultiMon          | CPOL                      | <https://www.codeproject.com/Articles/3690/> |
-| NanoSVG           | zlib License              | <https://github.com/memononen/nanosvg> |
-| QuickTime SDK     | -                         | <https://developer.apple.com/quicktime/> |
-| RapidJSON         | MIT License               | <https://github.com/miloyip/rapidjson> |
-| RARFileSource     | GPLv2+                    | <http://www.v12pwr.com/RARFileSource/> |
-| RealMedia SDK     | -                         | - |
-| ResizableLib      | Artistic License          | <https://github.com/ppescher/resizablelib> |
-| sanear            | LGPLv2.1                  | <https://github.com/alexmarsev/sanear> |
-| Silk Icons        | CC Attribution 2.5        | <http://www.famfamfam.com/lab/icons/silk/> |
-| SoundTouch        | LGPLv2.1                  | <http://www.surina.net/soundtouch/> |
-| soxr              | LGPLv2.1+                 | <https://sourceforge.net/projects/soxr/> |
-| tinyxml2          | zlib License              | <http://www.grinninglizard.com/tinyxml2/> |
-| TreePropSheet     | -                         | <https://www.codeproject.com/Articles/3709/> |
-| UnRAR             | freeware                  | <http://www.rarlab.com/rar_add.htm> |
-| VirtualDub        | GPLv2+                    | <http://www.virtualdub.org/> |
-| XmlRpc4Win        | MIT License               | <https://github.com/drtimcooper/XmlRpc4Win> |
-| ZenLib            | zlib License              | <https://github.com/MediaArea/ZenLib> |
-| zita-resampler    | GPLv3                     | <http://kokkinizita.linuxaudio.org/linuxaudio/> |
-| zlib              | zlib License              | <http://zlib.net/> |
+## Workspace
+
+```
+rust/crates/
+  mpc-core/       shared time types, REFERENCE_TIME conversion
+  mpc-subtitle/   subtitle model + SRT / WebVTT / ASS-SSA parsers + PGS bitmap
+  mpc-media/      FFmpeg probe, software audio/video decode, seek, embedded subtitle decode
+  mpc-audio/      CPAL output sink, sample ring, live gain, format negotiation
+  mpc-app/        the player: winit window, softbuffer chrome, menus, panels, input
+```
+
+Modules in `mpc-app`: `chrome` (layout + drawing of menu/toolbar/seek strip/status),
+`menu`, `panel` (Settings/About/Properties), `context` (right-click), `controls`
+(actions + panel hits), `theme` (palette), `icons` (vector glyphs, 4× supersampled),
+`text` (Inter TTF, DPI-scaled), `playlist`, `sidecars`, `favourites`, `audio`, `osd`,
+`subtitle_render`, `diagnostics`, `update`.
+
+Earlier milestone notes and the parity audit live in
+[`docs/parity-mpc-hc-rust.md`](docs/parity-mpc-hc-rust.md) and [`rust/README.md`](rust/README.md).
+
+## Known gaps / next
+
+- `Play → Filters…` / `Shaders…` panels (decoder chain info, HQ scaling toggle).
+- Richer `Properties` (container, codecs, fps, sample rate, file size, path).
+- Settings are not persisted across restarts yet (theme/volume/status rebuild each launch).
+- Hardware decode (D3D11/DXVA, VAAPI), no WASAPI exclusive, no DVD/Blu-ray, no HTTP/RTSP.
+- Linux update installs via the desktop package handler instead of silently.
+
+## Provenance
+
+Behaviour is modelled on [mpc-hc/mpc-hc](https://github.com/mpc-hc/mpc-hc) (GPL-3.0); the
+legacy C++/Win32/DirectShow tree remains in this repository for reference and is not built
+by the Rust release workflows. The original MPC-HC readme is kept at
+[`docs/Readme-upstream.md`](docs/Readme-upstream.md).

@@ -51,9 +51,17 @@ toolchain, or development headers needed. For source builds, see
 | Left / Right | Seek backward / forward 5 seconds |
 | Up / Down | Raise / lower volume by 5 points |
 | M | Toggle mute |
+| S | Stop |
+| N / P | Next / previous playlist item |
+| L | Toggle playlist |
+| V / C | Toggle / cycle subtitles |
+| F | Fullscreen |
+| O | Open media |
 | Q / Esc | Quit |
 
-Open one local file at launch. Playback controls are keyboard-only, and
-subtitles are not rendered yet. A graphical session is required. If ALSA
-cannot open an audio device, video playback continues silently and the app
-logs the audio error to stderr.
+The window has the full classic chrome (menus, seek strip, transport row, right-click
+context menu, Settings/About panels), scales with the system DPI factor, and follows
+the `MPC-HC Rust` desktop entry for files opened from the file manager. Subtitles are
+rendered from sidecar files and embedded tracks. A graphical session is required. If
+ALSA cannot open an audio device, video playback continues silently and the app logs
+the audio error to stderr.
