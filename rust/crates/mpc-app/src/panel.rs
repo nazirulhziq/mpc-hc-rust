@@ -113,7 +113,7 @@ fn desired_size(kind: PanelKind) -> (usize, usize) {
     match kind {
         PanelKind::Settings => (400, TITLE_H + ROW_H * 7 + 56),
         PanelKind::About => (420, TITLE_H + 96 + 64),
-        PanelKind::Properties => (400, TITLE_H + ROW_H * 5 + 56),
+        PanelKind::Properties => (420, TITLE_H + ROW_H * 13 + 56),
     }
 }
 
@@ -483,10 +483,6 @@ fn draw_properties(
         1,
         BORDER(),
     );
-    let video = view
-        .video_size
-        .map(|(w, h)| format!("{w} x {h}"))
-        .unwrap_or_else(|| "none".into());
     let volume = if view.muted {
         format!("{} (muted)", view.volume.clamp(0, 100))
     } else {
@@ -496,23 +492,34 @@ fn draw_properties(
         .duration_ms
         .map(crate::chrome::stamp)
         .unwrap_or_else(|| "--:--:--".into());
-    let rows = [
-        ("File", view.name.to_string()),
-        ("Video", video),
-        (
-            "State",
-            crate::chrome::state_label(view.play_state).to_string(),
-        ),
-        (
-            "Position",
-            format!("{} / {}", crate::chrome::stamp(view.position_ms), duration),
-        ),
-        ("Volume", volume),
-    ];
+    let mut rows: Vec<(String, String)> = view
+        .media_info
+        .iter()
+        .map(|(label, value)| (label.clone(), value.clone()))
+        .collect();
+    if rows.is_empty() {
+        rows.push(("File".to_string(), view.name.to_string()));
+    } else if let Some((_, name)) = rows.first_mut() {
+        *name = view.name.to_string();
+    }
+    rows.push((
+        "State".to_string(),
+        crate::chrome::state_label(view.play_state).to_string(),
+    ));
+    rows.push((
+        "Position".to_string(),
+        format!("{} / {}", crate::chrome::stamp(view.position_ms), duration),
+    ));
+    rows.push(("Speed".to_string(), format!("{:.2}x", view.rate)));
+    rows.push(("Volume".to_string(), volume));
     let mut y = p.y + TITLE_H + 4;
     let size = text::SIZE_PANEL;
     let inner = p.w.saturating_sub(PAD * 2);
+    let limit = close_rect(p).y;
     for (label, value) in rows {
+        if y + ROW_H > limit {
+            break;
+        }
         let line = text::fit(&format!("{label}: {value}"), inner, size);
         let ty = text::center_y(y, ROW_H, size);
         text::draw_clipped(canvas, p.x + PAD, ty, size, TEXT(), &line, inner);

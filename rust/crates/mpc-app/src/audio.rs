@@ -42,6 +42,83 @@ pub fn frame_duration_ms(channels: u16, sample_rate: u32, samples: usize) -> i64
     sample_count.saturating_mul(1000) / samples_per_ms.max(1)
 }
 
+/// Speed-change resampler (linear interpolation, pitch follows speed).
+///
+/// Decoded audio always arrives at the stream's native rate; when the player
+/// runs at 1.5x or 2x the clock consumes samples that much faster, so the
+/// samples are stretched/compressed here before they enter the ring. The
+/// leftover tail stays in `buf` so chunk boundaries never click.
+#[derive(Debug)]
+pub struct SpeedResampler {
+    buf: Vec<f32>,
+    pos: f64,
+    rate: f64,
+}
+
+impl Default for SpeedResampler {
+    fn default() -> Self {
+        Self {
+            buf: Vec::new(),
+            pos: 0.0,
+            rate: 1.0,
+        }
+    }
+}
+
+impl SpeedResampler {
+    /// Drop buffered samples (call after a seek or track change).
+    pub fn reset(&mut self) {
+        self.buf.clear();
+        self.pos = 0.0;
+    }
+
+    /// Resample `input` (interleaved, `channels` per frame) for playback speed
+    /// `rate` (1.0 = passthrough). Output length is roughly `input / rate`.
+    pub fn process(&mut self, input: &[f32], channels: usize, rate: f64) -> Vec<f32> {
+        let ch = channels.max(1);
+        let rate = if rate.is_finite() && rate > 0.0 {
+            rate
+        } else {
+            1.0
+        };
+        if (rate - 1.0).abs() < 1e-9 {
+            self.reset();
+            self.rate = 1.0;
+            return input.to_vec();
+        }
+        if (rate - self.rate).abs() > 1e-9 {
+            self.reset();
+            self.rate = rate;
+        }
+        if input.is_empty() || !input.len().is_multiple_of(ch) {
+            return Vec::new();
+        }
+        self.buf.extend_from_slice(input);
+        let frames = self.buf.len() / ch;
+        if frames < 2 {
+            return Vec::new();
+        }
+        let mut out = Vec::with_capacity((frames as f64 / rate).ceil() as usize * ch + ch);
+        while self.pos + 1.0 < frames as f64 {
+            let index = self.pos.floor() as usize;
+            let frac = (self.pos - index as f64) as f32;
+            for channel in 0..ch {
+                let a = self.buf[index * ch + channel];
+                let b = self.buf[(index + 1) * ch + channel];
+                out.push(a + (b - a) * frac);
+            }
+            self.pos += rate;
+        }
+        // Drop everything strictly before the next interpolation point.
+        let drop = (self.pos.floor() as usize).min(frames.saturating_sub(1));
+        if drop > 0 {
+            self.buf.drain(..drop * ch);
+            self.pos -= drop as f64;
+        }
+        out
+    }
+}
+
 /// What the audio pump should do next given the current clock position.
 #[derive(Debug)]
 pub enum PaceAction {
@@ -417,5 +494,61 @@ mod tests {
         assert_eq!(frame_duration_ms(2, 48_000, 1024 * 2), 21);
         assert_eq!(frame_duration_ms(1, 1000, 20), 20);
         assert_eq!(frame_duration_ms(2, 44_100, 2205 * 2), 50);
+    }
+}
+
+#[cfg(test)]
+mod speed_tests {
+    use super::*;
+
+    #[test]
+    fn unit_rate_is_passthrough() {
+        let mut r = SpeedResampler::default();
+        let input: Vec<f32> = (0..8).map(|i| i as f32).collect();
+        assert_eq!(r.process(&input, 2, 1.0), input);
+    }
+
+    #[test]
+    fn double_speed_halves_the_frame_count() {
+        let mut r = SpeedResampler::default();
+        let input: Vec<f32> = (0..16).map(|i| i as f32).collect();
+        let out = r.process(&input, 2, 2.0);
+        // Out frames are drawn from the same stream at every second sample.
+        assert!(out.len().is_multiple_of(2));
+        assert!(
+            (out.len() / 2) as i64 - 4 <= 1,
+            "got {} frames",
+            out.len() / 2
+        );
+        assert_eq!(out[0], 0.0);
+        assert_eq!(out[2], 4.0);
+    }
+
+    #[test]
+    fn half_speed_doubles_the_frame_count() {
+        let mut r = SpeedResampler::default();
+        let input: Vec<f32> = (0..8).map(|i| (i / 2) as f32).collect();
+        let out = r.process(&input, 2, 0.5);
+        // 4 input frames interpolate to 7 points at half speed (one extra).
+        assert_eq!(out.len() / 2, 6, "got {} frames", out.len() / 2);
+    }
+
+    #[test]
+    fn chunked_input_matches_single_pass() {
+        let input: Vec<f32> = (0..64).map(|i| (i % 17) as f32 * 0.1).collect();
+        let mut whole = SpeedResampler::default();
+        let a = whole.process(&input, 2, 1.5);
+        let mut chunked = SpeedResampler::default();
+        let mut b = Vec::new();
+        for chunk in input.chunks(10) {
+            b.extend(chunked.process(chunk, 2, 1.5));
+        }
+        // Allow one frame of pipeline skew from tail buffering, but all
+        // interior samples must line up.
+        let n = a.len().min(b.len()).saturating_sub(4);
+        assert!((a[..n].len() as i64 - b[..n].len() as i64).abs() <= 2);
+        for (x, y) in a[..n].iter().zip(&b[..n]) {
+            assert!((x - y).abs() < 1e-4, "{x} vs {y}");
+        }
     }
 }

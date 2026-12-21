@@ -22,6 +22,7 @@ mod diagnostics;
 mod favourites;
 mod icons;
 mod idle;
+mod mediainfo;
 mod menu;
 mod osd;
 mod panel;
@@ -124,12 +125,16 @@ struct App {
     sink_target: Option<StreamFormat>,
     audio_format: Option<StreamFormat>,
     resampler: Converter,
+    /// Speed-change resampler: keeps audio in step at rates other than 1x.
+    speed: audio::SpeedResampler,
     pacer: AudioPacer,
     ring: Arc<Mutex<SampleRing>>,
     volume: Arc<AtomicI32>,
     muted: Arc<AtomicI32>,
 
     name: String,
+    /// Human-readable media summary rows for the Properties panel.
+    media_info: Vec<(String, String)>,
     current_path: Option<PathBuf>,
     /// Video display size of the current track, used by auto-fit.
     video_dims: Option<(u32, u32)>,
@@ -221,11 +226,13 @@ impl App {
             sink_target: None,
             audio_format: None,
             resampler: Converter::new(48_000, 2, 48_000, 2),
+            speed: audio::SpeedResampler::default(),
             pacer: AudioPacer::new(),
             ring: Arc::new(Mutex::new(SampleRing::new(RING_SAMPLES))),
             volume: Arc::new(AtomicI32::new(100)),
             muted: Arc::new(AtomicI32::new(0)),
             name: String::new(),
+            media_info: Vec::new(),
             current_path: None,
             video_dims: None,
             auto_fit: true,
@@ -308,6 +315,7 @@ impl App {
             .unwrap_or(path.as_os_str())
             .to_string_lossy()
             .into_owned();
+        self.media_info = mediainfo::describe(path);
         self.subtitles = sidecars::Sidecars::new(path);
         self.player.open(source, now_ms());
         self.current_path = Some(path.to_path_buf());
@@ -552,6 +560,16 @@ impl App {
         if converted.is_empty() {
             return;
         }
+        // At speeds other than 1x the clock drains the ring faster/slower; the
+        // samples themselves must be compressed/stretched to match.
+        let channels = self
+            .audio_format
+            .map(|f| f.channels as usize)
+            .unwrap_or(frame.channels as usize);
+        let converted = self.speed.process(&converted, channels, self.player.rate());
+        if converted.is_empty() {
+            return;
+        }
         let mut ring = self.ring.lock().unwrap_or_else(|e| e.into_inner());
         let accepted = ring.push(&converted);
         if accepted < converted.len() {
@@ -772,6 +790,7 @@ impl App {
                 layout: &layout,
                 state: &self.chrome,
                 favourites: self.favourites.items(),
+                media_info: &self.media_info,
                 play_state,
                 position_ms,
                 duration_ms,

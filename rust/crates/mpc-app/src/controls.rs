@@ -269,6 +269,7 @@ impl App {
             sink.set_paused(true);
         }
         self.name.clear();
+        self.media_info.clear();
         self.current_path = None;
         self.video_dims = None;
         self.fit_pending = false;
@@ -288,6 +289,43 @@ impl App {
             });
         }
         self.osd.reveal(now);
+        self.request_redraw();
+    }
+
+    /// `View → Half/Normal/Double size`: resize the window so the video area
+    /// is `percent` of the video's native pixel size (chrome height added on
+    /// top), clamped to the monitor's work area and kept centred.
+    pub(super) fn zoom_to(&mut self, percent: u16) {
+        let Some((vw, vh)) = self.video_dims else {
+            return;
+        };
+        let Some(window) = self.window.clone() else {
+            return;
+        };
+        if window.fullscreen().is_some() {
+            return;
+        }
+        let (avail_w, avail_h) = crate::monitor_work_area(&window);
+        let chrome_h = crate::windowed_chrome_height(&window, self.chrome.settings.show_status);
+        let scale = f64::from(percent.max(10)) / 100.0;
+        let mut w = (f64::from(vw) * scale).round() as u32;
+        let mut h = (f64::from(vh) * scale).round() as u32 + chrome_h;
+        if h > avail_h {
+            let factor = f64::from(avail_h) / f64::from(h.max(1));
+            w = (f64::from(w) * factor).round() as u32;
+            h = avail_h;
+        }
+        if w > avail_w {
+            let factor = f64::from(avail_w) / f64::from(w.max(1));
+            w = avail_w;
+            h = ((f64::from(h) * factor).round() as u32).max(crate::MIN_INNER_H);
+        }
+        let w = w.max(crate::MIN_INNER_W);
+        let h = h.max(crate::MIN_INNER_H);
+        let _ = window.request_inner_size(winit::dpi::LogicalSize::new(w as f64, h as f64));
+        let (mon_w, mon_h) = crate::monitor_logical_size(&window);
+        let (x, y) = crate::window_origin(mon_w, mon_h, w, h);
+        window.set_outer_position(winit::dpi::LogicalPosition::new(x as f64, y as f64));
         self.request_redraw();
     }
 
@@ -481,6 +519,18 @@ impl App {
             }
             Action::VolumeUp => self.change_volume(VOLUME_STEP),
             Action::VolumeDown => self.change_volume(-VOLUME_STEP),
+            Action::ToggleStatusBar => {
+                self.chrome.settings.show_status = !self.chrome.settings.show_status;
+                self.request_redraw();
+            }
+            Action::SetTheme(index) => {
+                let theme = crate::theme::theme_at(index);
+                self.chrome.settings.theme = theme;
+                crate::theme::set_theme(theme);
+                self.request_redraw();
+            }
+            Action::CheckUpdate => self.start_update_check(),
+            Action::Zoom(percent) => self.zoom_to(percent),
             Action::VideoAutoFit => self.chrome.fill = false,
             Action::VideoFill => self.chrome.fill = true,
             Action::OpenProperties => self.chrome.panel.open(panel::PanelKind::Properties),

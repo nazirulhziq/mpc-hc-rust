@@ -60,6 +60,14 @@ pub(crate) enum Action {
     VideoFill,
     /// Media info panel (context-menu Properties).
     OpenProperties,
+    /// Show / hide the status bar (`View → Status bar`).
+    ToggleStatusBar,
+    /// Pick a colour theme by index into `theme::Theme::ALL`.
+    SetTheme(u8),
+    /// Check GitHub for a newer release right now.
+    CheckUpdate,
+    /// Resize the window to a percentage of the video's native size.
+    Zoom(u16),
 }
 
 pub(crate) struct MenuItem {
@@ -144,6 +152,7 @@ pub(crate) fn menus(favourites: &[Favourite]) -> Vec<Menu> {
                 MenuItem::item("Open file...", Action::OpenFile),
                 MenuItem::item("Open folder...", Action::OpenFolder),
                 MenuItem::sep(),
+                MenuItem::item("Properties", Action::OpenProperties),
                 MenuItem::item("Close", Action::CloseFile),
                 MenuItem::item("Exit", Action::Exit),
             ],
@@ -152,10 +161,18 @@ pub(crate) fn menus(favourites: &[Favourite]) -> Vec<Menu> {
             title: "View",
             short: "View",
             items: vec![
+                MenuItem::item("Status bar", Action::ToggleStatusBar),
                 MenuItem::item("Playlist", Action::TogglePlaylist),
+                MenuItem::sep(),
                 MenuItem::item("Fullscreen", Action::ToggleFullscreen),
                 MenuItem::item("Always on top", Action::ToggleOnTop),
+                MenuItem::sep(),
                 MenuItem::item("Auto-fit window to video", Action::ToggleAutoFit),
+                MenuItem::item("Stretch to window", Action::VideoFill),
+                MenuItem::sep(),
+                MenuItem::item("Half size", Action::Zoom(50)),
+                MenuItem::item("Normal size", Action::Zoom(100)),
+                MenuItem::item("Double size", Action::Zoom(200)),
             ],
         },
         Menu {
@@ -171,6 +188,10 @@ pub(crate) fn menus(favourites: &[Favourite]) -> Vec<Menu> {
                 MenuItem::item("Speed up", Action::SpeedUp),
                 MenuItem::item("Speed down", Action::SpeedDown),
                 MenuItem::item("Speed reset", Action::SpeedReset),
+                MenuItem::sep(),
+                MenuItem::item("Volume up", Action::VolumeUp),
+                MenuItem::item("Volume down", Action::VolumeDown),
+                MenuItem::item("Mute", Action::ToggleMute),
             ],
         },
         Menu {
@@ -207,12 +228,24 @@ pub(crate) fn menus(favourites: &[Favourite]) -> Vec<Menu> {
         Menu {
             title: "Options",
             short: "Opt",
-            items: vec![MenuItem::item("Settings...", Action::OpenSettings)],
+            items: vec![
+                MenuItem::item("Settings...", Action::OpenSettings),
+                MenuItem::item("Properties...", Action::OpenProperties),
+                MenuItem::sep(),
+                MenuItem::disabled("Theme"),
+                MenuItem::item("Dark", Action::SetTheme(0)),
+                MenuItem::item("Midnight", Action::SetTheme(1)),
+                MenuItem::item("Light", Action::SetTheme(2)),
+                MenuItem::item("Classic", Action::SetTheme(3)),
+            ],
         },
         Menu {
             title: "Help",
             short: "Help",
-            items: vec![MenuItem::item("About", Action::OpenAbout)],
+            items: vec![
+                MenuItem::item("About", Action::OpenAbout),
+                MenuItem::item("Check for updates", Action::CheckUpdate),
+            ],
         },
     ]
 }
@@ -598,6 +631,7 @@ mod tests {
                 Some(Action::OpenFile),
                 Some(Action::OpenFolder),
                 None,
+                Some(Action::OpenProperties),
                 Some(Action::CloseFile),
                 Some(Action::Exit)
             ]
@@ -605,10 +639,18 @@ mod tests {
         assert_eq!(
             actions(&menus[1]),
             [
+                Some(Action::ToggleStatusBar),
                 Some(Action::TogglePlaylist),
+                None,
                 Some(Action::ToggleFullscreen),
                 Some(Action::ToggleOnTop),
-                Some(Action::ToggleAutoFit)
+                None,
+                Some(Action::ToggleAutoFit),
+                Some(Action::VideoFill),
+                None,
+                Some(Action::Zoom(50)),
+                Some(Action::Zoom(100)),
+                Some(Action::Zoom(200))
             ]
         );
         assert_eq!(
@@ -622,7 +664,11 @@ mod tests {
                 None,
                 Some(Action::SpeedUp),
                 Some(Action::SpeedDown),
-                Some(Action::SpeedReset)
+                Some(Action::SpeedReset),
+                None,
+                Some(Action::VolumeUp),
+                Some(Action::VolumeDown),
+                Some(Action::ToggleMute)
             ]
         );
         assert_eq!(

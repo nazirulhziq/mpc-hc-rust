@@ -428,9 +428,6 @@ pub(crate) enum ToolbarHit {
     Volume(i32),
 }
 
-/// One click of `<<` / `>>` seeks ten seconds, like the classic toolbar.
-pub(crate) const TOOLBAR_SEEK_STEP_MS: i64 = 10_000;
-
 impl ToolbarHit {
     pub(crate) fn action(self) -> Option<Action> {
         match self {
@@ -438,8 +435,8 @@ impl ToolbarHit {
             ToolbarHit::Pause => Some(Action::Pause),
             ToolbarHit::Stop => Some(Action::Stop),
             ToolbarHit::Prev => Some(Action::PreviousTrack),
-            ToolbarHit::Rewind => Some(Action::SeekRelative(-TOOLBAR_SEEK_STEP_MS)),
-            ToolbarHit::FastForward => Some(Action::SeekRelative(TOOLBAR_SEEK_STEP_MS)),
+            ToolbarHit::Rewind => Some(Action::SpeedDown),
+            ToolbarHit::FastForward => Some(Action::SpeedUp),
             ToolbarHit::Next => Some(Action::NextTrack),
             ToolbarHit::StepFrame => Some(Action::StepFrame),
             ToolbarHit::Mute => Some(Action::ToggleMute),
@@ -655,6 +652,8 @@ pub(crate) struct ChromeView<'a> {
     pub layout: &'a Layout,
     pub state: &'a Chrome,
     pub favourites: &'a [Favourite],
+    /// Media summary rows (`mediainfo::describe`) shown in Properties.
+    pub media_info: &'a [(String, String)],
     pub play_state: PlayState,
     pub position_ms: i64,
     pub duration_ms: Option<i64>,
@@ -1019,6 +1018,7 @@ pub(crate) fn draw(canvas: &mut Canvas<'_>, view: &ChromeView<'_>) {
         draw_toolbar(canvas, view, bar);
     }
     draw_seek_preview(canvas, view);
+    draw_speed_badge(canvas, view);
     if let Some(bar) = layout.status {
         draw_status(canvas, view, bar);
     }
@@ -1031,6 +1031,29 @@ pub(crate) fn draw(canvas: &mut Canvas<'_>, view: &ChromeView<'_>) {
         view,
     );
     crate::context::draw(canvas, &view.state.context, cursor);
+}
+
+/// "Speed 1.50x" badge in the top-left corner of the video whenever playback
+/// runs at a rate other than 1x (the toolbar ◀◀ / ▶▶ buttons step the ladder).
+fn draw_speed_badge(canvas: &mut Canvas<'_>, view: &ChromeView<'_>) {
+    if (view.rate - 1.0).abs() < 0.005 || view.play_state == PlayState::Empty {
+        return;
+    }
+    let video = view.layout.video;
+    let label = format!("Speed {:.2}x", view.rate);
+    let size = text::SIZE_STATUS;
+    let tw = text::width(size, &label);
+    let w = tw + 16;
+    let h = 24;
+    if video.w < w + 16 || video.h < h + 16 {
+        return;
+    }
+    let x = video.x + 12;
+    let y = video.y + 12;
+    icons::fill_rounded(canvas, x, y, w, h, 5.0, MENU_BG());
+    canvas.fill(x, y + h - 1, w, 1, ACCENT());
+    let ty = text::center_y(y, h, size);
+    text::draw(canvas, x + 8, ty, size, TEXT(), &label);
 }
 
 #[cfg(test)]
@@ -1223,14 +1246,8 @@ mod tests {
         assert_eq!(ToolbarHit::Pause.action(), Some(Action::Pause));
         assert_eq!(ToolbarHit::Stop.action(), Some(Action::Stop));
         assert_eq!(ToolbarHit::Prev.action(), Some(Action::PreviousTrack));
-        assert_eq!(
-            ToolbarHit::Rewind.action(),
-            Some(Action::SeekRelative(-10_000))
-        );
-        assert_eq!(
-            ToolbarHit::FastForward.action(),
-            Some(Action::SeekRelative(10_000))
-        );
+        assert_eq!(ToolbarHit::Rewind.action(), Some(Action::SpeedDown));
+        assert_eq!(ToolbarHit::FastForward.action(), Some(Action::SpeedUp));
         assert_eq!(ToolbarHit::Next.action(), Some(Action::NextTrack));
         assert_eq!(ToolbarHit::StepFrame.action(), Some(Action::StepFrame));
         assert_eq!(ToolbarHit::Mute.action(), Some(Action::ToggleMute));
@@ -1416,6 +1433,7 @@ mod tests {
                 layout: &layout,
                 state: &chrome,
                 favourites: &[],
+                media_info: &[],
                 play_state: PlayState::Playing,
                 position_ms: 1_000,
                 duration_ms: Some(2_000),
@@ -1440,6 +1458,7 @@ mod tests {
             layout: &layout,
             state: &chrome,
             favourites: &[],
+            media_info: &[],
             play_state: PlayState::Empty,
             position_ms: 0,
             duration_ms: None,
@@ -1487,6 +1506,7 @@ mod tests {
             layout: &layout,
             state: &chrome,
             favourites: &[],
+            media_info: &[],
             play_state: state,
             position_ms,
             duration_ms: Some(2_000),
@@ -1592,6 +1612,7 @@ mod tests {
                 layout: &layout,
                 state: &chrome,
                 favourites: &favourites,
+                media_info: &[],
                 play_state: PlayState::Paused,
                 position_ms: 5_000,
                 duration_ms: Some(60_000),
@@ -1634,6 +1655,7 @@ mod feedback_tests {
             layout: &layout,
             state: &chrome,
             favourites: &[],
+            media_info: &[],
             play_state: PlayState::Playing,
             position_ms: 1_000,
             duration_ms: Some(60_000),
@@ -1697,6 +1719,7 @@ mod feedback_tests {
             layout: &layout,
             state: &paused,
             favourites: &[],
+            media_info: &[],
             play_state: PlayState::Paused,
             position_ms: 0,
             duration_ms: Some(60_000),

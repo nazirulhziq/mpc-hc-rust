@@ -252,6 +252,11 @@ pub(crate) fn accent() -> Accent {
     Accent::from_u8(ACCENT_ID.load(Ordering::Relaxed))
 }
 
+/// Theme at position `index` in [`Theme::ALL`] (menu entries).
+pub(crate) fn theme_at(index: u8) -> Theme {
+    Theme::from_u8(index)
+}
+
 pub(crate) fn set_theme(theme: Theme) {
     THEME.store(theme.index(), Ordering::Relaxed);
 }
