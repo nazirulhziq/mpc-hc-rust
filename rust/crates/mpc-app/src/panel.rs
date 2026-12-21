@@ -36,6 +36,8 @@ pub(crate) struct Settings {
     pub theme: crate::theme::Theme,
     /// Accent colour (Settings → Appearance).
     pub accent: crate::theme::Accent,
+    /// Show the status bar ("stats for nerds" line under the seek bar).
+    pub show_status: bool,
 }
 
 impl Default for Settings {
@@ -47,6 +49,7 @@ impl Default for Settings {
             auto_update: true,
             theme: crate::theme::Theme::Dark,
             accent: crate::theme::Accent::Blue,
+            show_status: false,
         }
     }
 }
@@ -55,13 +58,14 @@ impl Settings {
     /// Dummy persist: logs the values that a real settings store would keep.
     pub(crate) fn persist(&self) {
         crate::diagnostics::write(format_args!(
-            "mpc-app: settings saved volume={} fullscreen_on_start={} subtitles_visible={} auto_update={} theme={} accent={}",
+            "mpc-app: settings saved volume={} fullscreen_on_start={} subtitles_visible={} auto_update={} theme={} accent={} show_status={}",
             self.volume.clamp(0, 100),
             self.fullscreen_on_start,
             self.subtitles_visible,
             self.auto_update,
             self.theme.label(),
-            self.accent.label()
+            self.accent.label(),
+            self.show_status
         ));
     }
 }
@@ -94,6 +98,8 @@ pub(crate) enum PanelHit {
     ToggleSubtitles,
     /// `[ ] Check for updates automatically` row in Settings.
     ToggleAutoUpdate,
+    /// Show / hide the status bar (stats line).
+    ToggleStatusBar,
     /// Next colour theme in the Settings → Appearance row.
     CycleTheme,
     /// Next accent colour.
@@ -105,7 +111,7 @@ pub(crate) enum PanelHit {
 
 fn desired_size(kind: PanelKind) -> (usize, usize) {
     match kind {
-        PanelKind::Settings => (400, TITLE_H + ROW_H * 6 + 56),
+        PanelKind::Settings => (400, TITLE_H + ROW_H * 7 + 56),
         PanelKind::About => (420, TITLE_H + 96 + 64),
         PanelKind::Properties => (400, TITLE_H + ROW_H * 5 + 56),
     }
@@ -135,6 +141,7 @@ struct SettingsRows {
     fullscreen: Rect,
     subtitles: Rect,
     auto_update: Rect,
+    status_bar: Rect,
     theme: Rect,
     accent: Rect,
     close: Rect,
@@ -167,6 +174,8 @@ fn settings_rows(p: Rect) -> SettingsRows {
     y += ROW_H;
     let auto_update = Rect::new(left, y, row_w, ROW_H);
     y += ROW_H;
+    let status_bar = Rect::new(left, y, row_w, ROW_H);
+    y += ROW_H;
     let theme = Rect::new(left, y, row_w, ROW_H);
     y += ROW_H;
     let accent = Rect::new(left, y, row_w, ROW_H);
@@ -176,6 +185,7 @@ fn settings_rows(p: Rect) -> SettingsRows {
         fullscreen,
         subtitles,
         auto_update,
+        status_bar,
         theme,
         accent,
         close: close_rect(p),
@@ -212,6 +222,8 @@ pub(crate) fn hit(
                 Some(PanelHit::ToggleFullscreenOnStart)
             } else if rows.subtitles.contains(x, y) {
                 Some(PanelHit::ToggleSubtitles)
+            } else if rows.status_bar.contains(x, y) {
+                Some(PanelHit::ToggleStatusBar)
             } else if rows.auto_update.contains(x, y) {
                 Some(PanelHit::ToggleAutoUpdate)
             } else if rows.theme.contains(x, y) {
@@ -309,6 +321,11 @@ fn draw_settings(
             rows.auto_update,
             settings.auto_update,
             "Check for updates automatically",
+        ),
+        (
+            rows.status_bar,
+            settings.show_status,
+            "Show status bar (stats)",
         ),
     ] {
         if hovered(row) {

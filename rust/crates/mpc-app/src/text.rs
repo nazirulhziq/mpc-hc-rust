@@ -7,6 +7,7 @@
 //! This replaces the old 5x7 bitmap font, which was 6-7 px tall on a 1080p
 //! screen and unreadable.
 
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::OnceLock;
 
 use ab_glyph::{point, Font, FontVec, PxScale, ScaleFont};
@@ -17,14 +18,30 @@ const INTER_SEMIBOLD: &[u8] = include_bytes!("../assets/fonts/Inter-SemiBold.ttf
 static REGULAR: OnceLock<FontVec> = OnceLock::new();
 static SEMIBOLD: OnceLock<FontVec> = OnceLock::new();
 
-/// Type sizes (px) tuned to read comfortably on a 1080p screen.
-pub(crate) const SIZE_MENU: f32 = 13.0;
-pub(crate) const SIZE_TOOLBAR: f32 = 13.0;
-pub(crate) const SIZE_STATUS: f32 = 12.0;
-pub(crate) const SIZE_PANEL: f32 = 13.0;
-pub(crate) const SIZE_PLAYLIST: f32 = 13.0;
-pub(crate) const SIZE_TITLE: f32 = 16.0;
-pub(crate) const SIZE_HINT: f32 = 14.0;
+/// Type sizes (px) tuned to read comfortably on a 1080p screen; they are
+/// multiplied by the system scale factor at draw time (`set_ui_scale`), so the
+/// UI text follows the OS display scaling (125 %, 150 %, …).
+pub(crate) const SIZE_MENU: f32 = 15.0;
+pub(crate) const SIZE_TOOLBAR: f32 = 15.0;
+pub(crate) const SIZE_STATUS: f32 = 13.0;
+pub(crate) const SIZE_PANEL: f32 = 14.0;
+pub(crate) const SIZE_PLAYLIST: f32 = 14.0;
+pub(crate) const SIZE_TITLE: f32 = 17.0;
+pub(crate) const SIZE_HINT: f32 = 15.0;
+
+/// UI scale (system DPI factor) stored in thousandths: 1000 = 100 %.
+static UI_SCALE: AtomicU32 = AtomicU32::new(1000);
+
+/// Follow the OS display scale factor (called when the window is created and
+/// whenever the scale changes).
+pub(crate) fn set_ui_scale(scale: f32) {
+    let milli = (scale.clamp(0.5, 4.0) * 1000.0).round() as u32;
+    UI_SCALE.store(milli.max(500), Ordering::Relaxed);
+}
+
+fn ui_scale() -> f32 {
+    UI_SCALE.load(Ordering::Relaxed) as f32 / 1000.0
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Weight {
@@ -44,7 +61,7 @@ fn font(weight: Weight) -> &'static FontVec {
 }
 
 fn px(size_px: f32) -> PxScale {
-    PxScale::from(size_px.max(1.0))
+    PxScale::from((size_px * ui_scale()).max(1.0))
 }
 
 /// Distance from the top of the line box to the baseline, in pixels.

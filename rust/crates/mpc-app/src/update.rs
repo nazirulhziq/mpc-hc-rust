@@ -58,10 +58,26 @@ pub(crate) fn is_newer(current: &str, latest: &str) -> bool {
     parts(latest) > parts(current)
 }
 
+/// Hide the console window a helper process would otherwise flash on Windows
+/// (the update check runs curl in the background; no shell should ever pop up
+/// on screen).
+fn hide_console(cmd: &mut Command) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    #[cfg(not(windows))]
+    let _ = cmd;
+}
+
 /// Query the GitHub API for the newest release tag (blocking; call from a
 /// worker thread).
 pub(crate) fn fetch_latest_tag() -> Result<String, String> {
-    let output = Command::new("curl")
+    let mut cmd = Command::new("curl");
+    hide_console(&mut cmd);
+    let output = cmd
         .args([
             "-sS",
             "-f",
@@ -97,7 +113,9 @@ pub(crate) fn spawn_check() -> Receiver<Result<String, String>> {
 pub(crate) fn open_url(url: &str) {
     #[cfg(windows)]
     {
-        let _ = Command::new("cmd").args(["/C", "start", "", url]).spawn();
+        let mut cmd = Command::new("cmd");
+        hide_console(&mut cmd);
+        let _ = cmd.args(["/C", "start", "", url]).spawn();
     }
     #[cfg(not(windows))]
     {

@@ -48,6 +48,8 @@ palette_color!(
 // ---------------------------------------------------------------------------
 pub(crate) const MENU_H: usize = 30;
 pub(crate) const TOOLBAR_H: usize = 44;
+/// Thin seek strip above the transport row (classic MPC-HC layout).
+pub(crate) const SEEK_STRIP_H: usize = 28;
 pub(crate) const STATUS_H: usize = 28;
 
 const BTN_W: usize = 28;
@@ -148,7 +150,6 @@ impl Track {
 /// step frame forward, then the seek bar, volume and mute.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) struct Buttons {
-    pub open: Rect,
     pub play: Rect,
     pub pause: Rect,
     pub stop: Rect,
@@ -165,6 +166,8 @@ pub(crate) struct Buttons {
 pub(crate) struct Layout {
     pub menu: Option<Rect>,
     pub toolbar: Option<Rect>,
+    /// Seek bar row drawn above the transport row.
+    pub seek_strip: Option<Rect>,
     pub status: Option<Rect>,
     /// Area left for the video (windowed) or the whole window (fullscreen).
     pub video: Rect,
@@ -181,12 +184,17 @@ pub(crate) struct Layout {
 #[derive(Default)]
 struct ToolbarParts {
     buttons: Buttons,
-    seek: Option<Track>,
-    seek_row: Option<Rect>,
-    time: Option<Rect>,
     volume: Option<Track>,
     volume_row: Option<Rect>,
     volume_icon: Option<Rect>,
+}
+
+/// Seek strip geometry: full-width track plus the right-aligned time readout.
+#[derive(Default)]
+struct StripParts {
+    seek: Option<Track>,
+    seek_row: Option<Rect>,
+    time: Option<Rect>,
 }
 
 fn track_y(bar: Rect) -> usize {
@@ -218,7 +226,6 @@ fn layout_toolbar(bar: Rect) -> ToolbarParts {
         *x = (*x + BTN_W + BTN_GAP).min(bar.right());
         rect
     };
-    out.buttons.open = next_button(&mut x);
     out.buttons.play = next_button(&mut x);
     out.buttons.pause = next_button(&mut x);
     out.buttons.stop = next_button(&mut x);
@@ -232,25 +239,8 @@ fn layout_toolbar(bar: Rect) -> ToolbarParts {
     if let Some(rect) = take_right(&mut right, x, by) {
         out.buttons.fullscreen = rect;
     }
-    // Optional widgets sit left of mute/fullscreen; place them only while the
-    // seek bar still keeps a usable width in the middle of the row.
-    let time_w = time_width();
-    let need_time = GAP + time_w;
-    let need_vol = GAP + VOL_W;
-    let avail = right.saturating_sub(x);
-    let (want_vol, want_time) = if avail >= SEEK_MIN + need_vol + need_time {
-        (true, true)
-    } else if avail >= SEEK_MIN + need_vol {
-        (true, false)
-    } else if avail >= SEEK_MIN + need_time {
-        (false, true)
-    } else {
-        (false, false)
-    };
-    let mut end = right;
-    if want_vol {
-        end = end.saturating_sub(VOL_W);
-        let vol_x = end.max(x);
+    if right.saturating_sub(x) >= GAP + VOL_W {
+        let vol_x = right - VOL_W;
         let icon_y = bar.y + bar.h.saturating_sub(ICON_PX) / 2;
         out.volume_icon = Some(Rect::new(vol_x, icon_y, VOL_ICON_W, ICON_PX));
         out.volume = Some(Track::new(
@@ -265,27 +255,36 @@ fn layout_toolbar(bar: Rect) -> ToolbarParts {
             VOL_W + GAP * 2,
             bar.h,
         ));
-        end = end.saturating_sub(GAP);
     }
-    if want_time {
-        end = end.saturating_sub(time_w);
-        out.time = Some(Rect::new(end.max(x), bar.y, time_w, bar.h));
-        end = end.saturating_sub(GAP);
+    out
+}
+
+/// Seek strip: track from the left inset to just before the time readout.
+fn layout_strip(bar: Rect) -> StripParts {
+    let mut out = StripParts::default();
+    if bar.w < 80 || bar.h < 12 {
+        return out;
     }
-    if end > x && end - x >= SEEK_MIN {
-        out.seek = Some(Track::new(x, track_y(bar), end - x, THUMB_H));
-        // Drag anywhere on the bar row (buttons win the hit test first).
+    const INSET: usize = 10;
+    let track_x = bar.x + INSET;
+    let mut track_end = bar.right().saturating_sub(INSET);
+    let time_w = time_width();
+    if bar.w >= INSET * 2 + SEEK_MIN + GAP + time_w {
+        out.time = Some(Rect::new(track_end - time_w, bar.y, time_w, bar.h));
+        track_end = track_end.saturating_sub(time_w + GAP);
+    }
+    if track_end > track_x && track_end - track_x >= SEEK_MIN {
+        out.seek = Some(Track::new(
+            track_x,
+            track_y(bar),
+            track_end - track_x,
+            THUMB_H,
+        ));
         out.seek_row = Some(bar);
     } else {
         out.time = None;
     }
     out
-}
-
-/// Height needed before the bottom chrome (control bar + status) is worth
-/// showing: both bars plus a usable video strip.
-fn bottom_chrome_fits(height: usize, used: usize) -> bool {
-    height >= used + TOOLBAR_H + STATUS_H + 64
 }
 
 impl Layout {
@@ -297,42 +296,64 @@ impl Layout {
         height: usize,
         fullscreen: bool,
         chrome_visible: bool,
+        show_status: bool,
     ) -> Self {
         if width == 0 || height == 0 {
             return Self::default();
         }
-        let menu;
-        let toolbar;
-        let status;
-        let video;
-        // One control bar at the bottom, directly above the status bar:
-        // transport buttons + seek bar + time + volume + fullscreen.
-        if fullscreen {
-            video = Rect::new(0, 0, width, height);
+        let bar_stack = |top: usize,
+                         fullscreen_chrome: bool|
+         -> (Option<Rect>, Option<Rect>, Option<Rect>, Option<Rect>) {
+            // Bottom-up: [status] -> transport row -> seek strip -> video.
+            let mut needed = top + TOOLBAR_H + SEEK_STRIP_H + 48;
+            if show_status {
+                needed += STATUS_H;
+            }
+            if height < needed {
+                return (None, None, None, None);
+            }
+            let mut bottom = height;
+            let mut status = None;
+            if show_status {
+                status = Some(Rect::new(0, height - STATUS_H, width, STATUS_H));
+                bottom = height - STATUS_H;
+            }
+            let toolbar = Some(Rect::new(0, bottom - TOOLBAR_H, width, TOOLBAR_H));
+            bottom -= TOOLBAR_H;
+            let strip = Some(Rect::new(0, bottom - SEEK_STRIP_H, width, SEEK_STRIP_H));
+            bottom -= SEEK_STRIP_H;
+            let _ = fullscreen_chrome;
+            (
+                toolbar,
+                strip,
+                status,
+                Some(Rect::new(0, top, width, bottom - top)),
+            )
+        };
+
+        let (menu, toolbar, seek_strip, status, video) = if fullscreen {
             if !chrome_visible {
                 return Self {
-                    video,
+                    video: Rect::new(0, 0, width, height),
                     ..Self::default()
                 };
             }
-            menu = (height >= 110).then(|| Rect::new(0, 0, width, MENU_H));
+            let menu = (height >= 110).then(|| Rect::new(0, 0, width, MENU_H));
             let top = menu.map_or(0, |r| r.bottom());
-            status = bottom_chrome_fits(height, top)
-                .then(|| Rect::new(0, height - STATUS_H, width, STATUS_H));
-            toolbar = status.map(|s| Rect::new(0, s.y.saturating_sub(TOOLBAR_H), width, TOOLBAR_H));
+            let (toolbar, strip, status, _) = bar_stack(top, true);
+            (menu, toolbar, strip, status, Rect::new(0, 0, width, height))
         } else {
-            menu = (height >= 110).then(|| Rect::new(0, 0, width, MENU_H));
+            let menu = (height >= 110).then(|| Rect::new(0, 0, width, MENU_H));
             let top = menu.map_or(0, |r| r.bottom());
-            status = bottom_chrome_fits(height, top)
-                .then(|| Rect::new(0, height - STATUS_H, width, STATUS_H));
-            toolbar = status.map(|s| Rect::new(0, s.y.saturating_sub(TOOLBAR_H), width, TOOLBAR_H));
-            let used = top;
-            let bottom = toolbar.or(status).map_or(height, |r| r.y);
-            video = Rect::new(0, used, width, bottom.saturating_sub(used));
-        }
+            let (toolbar, strip, status, area) = bar_stack(top, false);
+            let area = area.unwrap_or(Rect::new(0, top, width, height.saturating_sub(top)));
+            (menu, toolbar, strip, status, area)
+        };
+
         let mut layout = Self {
             menu,
             toolbar,
+            seek_strip,
             status,
             video,
             ..Self::default()
@@ -340,12 +361,15 @@ impl Layout {
         if let Some(bar) = toolbar {
             let parts = layout_toolbar(bar);
             layout.buttons = parts.buttons;
-            layout.seek = parts.seek;
-            layout.seek_row = parts.seek_row;
-            layout.time = parts.time;
             layout.volume = parts.volume;
             layout.volume_row = parts.volume_row;
             layout.volume_icon = parts.volume_icon;
+        }
+        if let Some(bar) = seek_strip {
+            let parts = layout_strip(bar);
+            layout.seek = parts.seek;
+            layout.seek_row = parts.seek_row;
+            layout.time = parts.time;
         }
         layout
     }
@@ -355,7 +379,6 @@ impl Layout {
             if bar.contains(x, y) {
                 let b = &self.buttons;
                 let buttons = [
-                    (b.open, ToolbarHit::Open),
                     (b.play, ToolbarHit::Play),
                     (b.pause, ToolbarHit::Pause),
                     (b.stop, ToolbarHit::Stop),
@@ -391,7 +414,6 @@ impl Layout {
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum ToolbarHit {
-    Open,
     Play,
     Pause,
     Stop,
@@ -412,7 +434,6 @@ pub(crate) const TOOLBAR_SEEK_STEP_MS: i64 = 10_000;
 impl ToolbarHit {
     pub(crate) fn action(self) -> Option<Action> {
         match self {
-            ToolbarHit::Open => Some(Action::OpenFile),
             ToolbarHit::Play => Some(Action::Play),
             ToolbarHit::Pause => Some(Action::Pause),
             ToolbarHit::Stop => Some(Action::Stop),
@@ -735,6 +756,37 @@ pub(crate) fn volume_icon(volume: i32, muted: bool) -> Icon {
     }
 }
 
+fn draw_seek_strip(canvas: &mut Canvas<'_>, view: &ChromeView<'_>, bar: Rect) {
+    canvas.fill(bar.x, bar.y, bar.w, bar.h, STATUS_BG());
+    canvas.fill(bar.x, bar.y, bar.w, 1, BORDER());
+    let transport = view.play_state != PlayState::Empty;
+    if let Some(track) = view.layout.seek {
+        let dragging = view.state.dragging_seek();
+        let fraction = view.state.seek_target().unwrap_or_else(|| {
+            view.duration_ms
+                .map_or(0.0, |d| ms_to_fraction(view.position_ms, d))
+        });
+        draw_slider(canvas, track, fraction, ACCENT(), dragging, transport);
+    }
+    if let Some(time) = view.layout.time {
+        let size = text::SIZE_TOOLBAR;
+        let label = time_label(view.position_ms, view.duration_ms);
+        let label = text::fit(&label, time.w, size);
+        let tw = text::width(size, &label);
+        let tx = time.right().saturating_sub(tw).max(time.x);
+        let ty = text::center_y(time.y, time.h, size);
+        text::draw_clipped(
+            canvas,
+            tx,
+            ty,
+            size,
+            if transport { TEXT() } else { icons::disabled() },
+            &label,
+            time.right().saturating_sub(tx),
+        );
+    }
+}
+
 fn draw_toolbar(canvas: &mut Canvas<'_>, view: &ChromeView<'_>, bar: Rect) {
     canvas.fill(bar.x, bar.y, bar.w, bar.h, TOOLBAR_BG());
     canvas.fill(bar.x, bar.y, bar.w, 1, BORDER());
@@ -756,13 +808,6 @@ fn draw_toolbar(canvas: &mut Canvas<'_>, view: &ChromeView<'_>, bar: Rect) {
         }
         icons::draw_centered(canvas, icon, rect, ICON_PX, color);
     };
-    draw(
-        canvas,
-        Icon::OpenFolder,
-        b.open,
-        true,
-        button_color(hovered(b.open), true),
-    );
     // Play / pause reflect the current state: the active mode is drawn in the
     // accent colour with a lit background + underline so it is obvious whether
     // the player is playing or paused (also visible while the mouse is away).
@@ -814,31 +859,6 @@ fn draw_toolbar(canvas: &mut Canvas<'_>, view: &ChromeView<'_>, bar: Rect) {
         button_color(hovered(b.fullscreen), true),
     );
 
-    if let Some(track) = view.layout.seek {
-        let dragging = view.state.dragging_seek();
-        let fraction = view.state.seek_target().unwrap_or_else(|| {
-            view.duration_ms
-                .map_or(0.0, |d| ms_to_fraction(view.position_ms, d))
-        });
-        draw_slider(canvas, track, fraction, ACCENT(), dragging, transport);
-    }
-    if let Some(time) = view.layout.time {
-        let size = text::SIZE_TOOLBAR;
-        let label = time_label(view.position_ms, view.duration_ms);
-        let label = text::fit(&label, time.w, size);
-        let tw = text::width(size, &label);
-        let tx = time.right().saturating_sub(tw).max(time.x);
-        let ty = text::center_y(time.y, time.h, size);
-        text::draw_clipped(
-            canvas,
-            tx,
-            ty,
-            size,
-            if transport { TEXT() } else { icons::disabled() },
-            &label,
-            time.right().saturating_sub(tx),
-        );
-    }
     if let Some(track) = view.layout.volume {
         let fraction = if view.muted {
             0.0
@@ -930,17 +950,23 @@ fn draw_seek_preview(canvas: &mut Canvas<'_>, view: &ChromeView<'_>) {
         return;
     };
     let dragging = view.state.dragging_seek();
-    let (hovered, cx) = (
-        dragging || row.contains(cursor.0, cursor.1),
-        cursor.0.round() as usize,
-    );
+    let cx = cursor.0.round() as usize;
+    // Hover only counts over the seek bar itself (not over the volume slider
+    // or the time readout sitting in the same row).
+    let over_track = cursor.0 >= track.x as f64 - 6.0
+        && cursor.0 <= (track.x + track.w) as f64 + 6.0
+        && row.contains(cursor.0, cursor.1);
+    let hovered = dragging || over_track;
     if !hovered {
         return;
     }
-    let fraction = view
-        .state
-        .seek_target()
-        .unwrap_or_else(|| ms_to_fraction(0, duration.max(1)));
+    let fraction = if let Some(target) = view.state.seek_target() {
+        target
+    } else if track.w == 0 {
+        0.0
+    } else {
+        ((cursor.0 - track.x as f64) / track.w as f64).clamp(0.0, 1.0)
+    };
     let target_ms = fraction_to_ms(fraction, duration);
     let label = stamp(target_ms);
     let size = text::SIZE_STATUS;
@@ -986,6 +1012,9 @@ pub(crate) fn draw(canvas: &mut Canvas<'_>, view: &ChromeView<'_>) {
     if layout.menu.is_some() {
         crate::menu::draw_bar(canvas, &menus, &view.state.menu, cursor);
     }
+    if let Some(bar) = layout.seek_strip {
+        draw_seek_strip(canvas, view, bar);
+    }
     if let Some(bar) = layout.toolbar {
         draw_toolbar(canvas, view, bar);
     }
@@ -1015,7 +1044,6 @@ mod tests {
             layout.toolbar,
             layout.status,
             Some(layout.video),
-            layout.buttons.open.into(),
             layout.buttons.play.into(),
             layout.buttons.pause.into(),
             layout.buttons.stop.into(),
@@ -1061,37 +1089,39 @@ mod tests {
 
     #[test]
     fn windowed_layout_at_common_sizes() {
-        let l = Layout::compute(1280, 720, false, true);
+        let l = Layout::compute(1280, 720, false, true, true);
         assert_eq!(l.menu, Some(Rect::new(0, 0, 1280, 30)));
+        assert_eq!(l.seek_strip, Some(Rect::new(0, 620, 1280, 28)));
         assert_eq!(l.toolbar, Some(Rect::new(0, 648, 1280, 44)));
         assert_eq!(l.status, Some(Rect::new(0, 692, 1280, 28)));
-        assert_eq!(l.video, Rect::new(0, 30, 1280, 618));
+        assert_eq!(l.video, Rect::new(0, 30, 1280, 590));
         assert!(l.seek.is_some() && l.time.is_some() && l.volume.is_some());
         assert_layout_sane(1280, 720, &l);
 
-        let l = Layout::compute(640, 360, false, true);
-        assert_eq!(l.video, Rect::new(0, 30, 640, 258));
+        let l = Layout::compute(640, 360, false, true, true);
+        assert_eq!(l.video, Rect::new(0, 30, 640, 230));
+        assert_eq!(l.seek_strip, Some(Rect::new(0, 260, 640, 28)));
         assert_eq!(l.toolbar, Some(Rect::new(0, 288, 640, 44)));
         assert_eq!(l.status, Some(Rect::new(0, 332, 640, 28)));
         assert!(l.seek.is_some() && l.time.is_some() && l.volume.is_some());
         assert_layout_sane(640, 360, &l);
 
-        let l = Layout::compute(320, 200, false, true);
+        let l = Layout::compute(320, 200, false, true, true);
         assert_eq!(l.menu, Some(Rect::new(0, 0, 320, 30)));
+        assert_eq!(l.seek_strip, Some(Rect::new(0, 100, 320, 28)));
         assert_eq!(l.toolbar, Some(Rect::new(0, 128, 320, 44)));
         assert_eq!(l.status, Some(Rect::new(0, 172, 320, 28)));
-        assert_eq!(l.video, Rect::new(0, 30, 320, 98));
-        // At 320 px the ten transport buttons fill the toolbar; the volume
-        // slider drops out there, while the bottom strip still carries the
-        // seek bar and the time readout.
+        assert_eq!(l.video, Rect::new(0, 30, 320, 70));
+        // At 320 px the transport buttons fill the toolbar; the volume slider
+        // drops out there, while the seek strip keeps its own full-width row.
         assert!(l.volume.is_none());
-        assert!(l.seek.is_none());
-        assert!(l.time.is_none());
+        assert!(l.seek.is_some());
+        assert!(l.time.is_some());
         assert!(l.buttons.step_frame.w > 0 && l.buttons.step_frame.right() <= 320);
         assert_layout_sane(320, 200, &l);
 
         // Once the window is a little wider the seek bar comes back.
-        let l = Layout::compute(480, 270, false, true);
+        let l = Layout::compute(480, 270, false, true, true);
         assert!(l.seek.is_some());
         assert_layout_sane(480, 270, &l);
     }
@@ -1106,7 +1136,7 @@ mod tests {
             (200, 90),
             (100, 60),
         ] {
-            let l = Layout::compute(w, h, false, true);
+            let l = Layout::compute(w, h, false, true, true);
             assert!(l.video.right() <= w);
             assert!(l.video.bottom() <= h);
             if let Some(menu) = l.menu {
@@ -1123,18 +1153,18 @@ mod tests {
             }
             assert_layout_sane(w, h, &l);
         }
-        assert_eq!(Layout::compute(0, 0, false, true), Layout::default());
-        assert_eq!(Layout::compute(10, 10, false, true).video.h, 10);
+        assert_eq!(Layout::compute(0, 0, false, true, true), Layout::default());
+        assert_eq!(Layout::compute(10, 10, false, true, true).video.h, 10);
     }
 
     #[test]
     fn fullscreen_overlay_is_hidden_until_revealed() {
-        let hidden = Layout::compute(1920, 1080, true, false);
+        let hidden = Layout::compute(1920, 1080, true, false, true);
         assert_eq!(hidden.video, Rect::new(0, 0, 1920, 1080));
         assert!(hidden.menu.is_none() && hidden.toolbar.is_none() && hidden.status.is_none());
         assert!(hidden.seek.is_none() && hidden.toolbar_hit(100.0, 30.0).is_none());
 
-        let shown = Layout::compute(1920, 1080, true, true);
+        let shown = Layout::compute(1920, 1080, true, true, true);
         assert_eq!(shown.video, Rect::new(0, 0, 1920, 1080));
         assert_eq!(shown.menu, Some(Rect::new(0, 0, 1920, 30)));
         assert_eq!(shown.toolbar, Some(Rect::new(0, 1008, 1920, 44)));
@@ -1144,10 +1174,9 @@ mod tests {
 
     #[test]
     fn buttons_are_disjoint_and_hittable() {
-        let l = Layout::compute(1280, 720, false, true);
+        let l = Layout::compute(1280, 720, false, true, true);
         let b = l.buttons;
         let all = [
-            (b.open, ToolbarHit::Open),
             (b.play, ToolbarHit::Play),
             (b.pause, ToolbarHit::Pause),
             (b.stop, ToolbarHit::Stop),
@@ -1173,7 +1202,6 @@ mod tests {
         }
         // Transport row order matches the classic toolbar left to right.
         let order = [
-            b.open.x,
             b.play.x,
             b.pause.x,
             b.stop.x,
@@ -1215,7 +1243,7 @@ mod tests {
     #[test]
     fn new_transport_buttons_are_hit_at_every_size_with_room() {
         for (w, h) in [(1280, 720), (896, 504), (640, 360), (480, 270), (320, 200)] {
-            let l = Layout::compute(w, h, false, true);
+            let l = Layout::compute(w, h, false, true, true);
             for (rect, hit) in [
                 (l.buttons.play, ToolbarHit::Play),
                 (l.buttons.pause, ToolbarHit::Pause),
@@ -1233,9 +1261,9 @@ mod tests {
 
     #[test]
     fn toolbar_hits_seek_and_volume_fractions() {
-        let l = Layout::compute(1280, 720, false, true);
+        let l = Layout::compute(1280, 720, false, true, true);
         let track = l.seek.unwrap();
-        let strip = l.toolbar.expect("bottom control bar");
+        let strip = l.seek_strip.expect("seek strip");
         let row_y = strip.y as f64 + strip.h as f64 / 2.0;
         let mid = track.x as f64 + track.w as f64 / 2.0;
         match l.toolbar_hit(mid, row_y) {
@@ -1382,7 +1410,7 @@ mod tests {
     fn draw_into_a_small_canvas_never_panics() {
         for (w, h) in [(320, 200), (128, 96)] {
             let mut pixels = vec![0u32; w * h];
-            let layout = Layout::compute(w, h, false, true);
+            let layout = Layout::compute(w, h, false, true, true);
             let chrome = Chrome::default();
             let view = ChromeView {
                 layout: &layout,
@@ -1406,7 +1434,7 @@ mod tests {
         }
         // Too small for any bar: draws nothing, still no panic.
         let mut pixels = vec![0u32; 64 * 40];
-        let layout = Layout::compute(64, 40, false, true);
+        let layout = Layout::compute(64, 40, false, true, true);
         let chrome = Chrome::default();
         let view = ChromeView {
             layout: &layout,
@@ -1429,7 +1457,7 @@ mod tests {
 
     #[test]
     fn volume_speaker_icon_click_toggles_mute() {
-        let l = Layout::compute(1280, 720, false, true);
+        let l = Layout::compute(1280, 720, false, true, true);
         let icon = l.volume_icon.expect("volume icon in wide toolbar");
         assert_eq!(icon.w, VOL_ICON_W);
         assert!(
@@ -1450,7 +1478,7 @@ mod tests {
     ) -> (Vec<u32>, Layout) {
         let (w, h) = (896, 504);
         let mut pixels = vec![0u32; w * h];
-        let layout = Layout::compute(w, h, false, true);
+        let layout = Layout::compute(w, h, false, true, true);
         let chrome = Chrome {
             cursor,
             ..Chrome::default()
@@ -1505,10 +1533,9 @@ mod tests {
         assert!(max_luma(&playing, width, layout.buttons.play) >= 0xd0);
         assert_eq!(max_luma(&hovered, width, layout.buttons.play), 0xff);
         // With no media the transport icons are 45 % grey, hover does not
-        // brighten them, and open-folder stays bright.
+        // brighten them, and fullscreen stays bright.
         assert!(max_luma(&empty, width, layout.buttons.play) <= 0x80);
         assert!(max_luma(&empty, width, layout.buttons.stop) <= 0x80);
-        assert!(max_luma(&empty, width, layout.buttons.open) >= 0xd0);
         assert!(max_luma(&empty, width, layout.buttons.fullscreen) >= 0xd0);
     }
 
@@ -1557,7 +1584,7 @@ mod tests {
         ];
         for (w, h) in [(896, 504), (320, 200), (128, 96), (64, 40)] {
             let mut pixels = vec![0u32; w * h];
-            let layout = Layout::compute(w, h, false, true);
+            let layout = Layout::compute(w, h, false, true, true);
             let mut chrome = Chrome::default();
             let menus = crate::menu::menus(&favourites);
             chrome.menu.click_title(&menus, 4);
@@ -1599,7 +1626,7 @@ mod feedback_tests {
     }
 
     fn render(width: usize, height: usize, mutate: impl FnOnce(&mut Chrome)) -> Vec<u32> {
-        let layout = Layout::compute(width, height, false, true);
+        let layout = Layout::compute(width, height, false, true, true);
         let mut chrome = Chrome::default();
         mutate(&mut chrome);
         let mut pixels = vec![0u32; width * height];
@@ -1624,7 +1651,7 @@ mod feedback_tests {
 
     #[test]
     fn ghost_play_pause_overlay_shows_only_while_flash_is_fresh() {
-        let v = Layout::compute(1280, 720, false, true).video;
+        let v = Layout::compute(1280, 720, false, true, true).video;
         let cx = v.x + v.w / 2;
         let cy = v.y + v.h / 2;
         let fresh = render(1280, 720, |c| {
@@ -1645,8 +1672,8 @@ mod feedback_tests {
 
     #[test]
     fn seek_hover_shows_a_preview_box_above_the_bar() {
-        let layout = Layout::compute(1280, 720, false, true);
-        let bar = layout.toolbar.expect("control bar");
+        let layout = Layout::compute(1280, 720, false, true, true);
+        let bar = layout.seek_strip.expect("seek strip");
         let track = layout.seek.expect("seek track");
         let x = track.x as f64 + track.w as f64 / 2.0;
         let y = bar.y as f64 + bar.h as f64 / 2.0;
@@ -1661,7 +1688,7 @@ mod feedback_tests {
 
     #[test]
     fn active_play_or_pause_button_is_accented() {
-        let layout = Layout::compute(1280, 720, false, true);
+        let layout = Layout::compute(1280, 720, false, true, true);
         let b = layout.buttons;
         // Paused → play button shows the accent underline.
         let paused = Chrome::default();

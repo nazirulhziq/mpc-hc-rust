@@ -92,7 +92,13 @@ impl App {
             || self.chrome.menu.is_open()
             || self.chrome.panel.is_open()
             || self.chrome.context.is_open();
-        Layout::compute(width, height, fullscreen, chrome_visible)
+        Layout::compute(
+            width,
+            height,
+            fullscreen,
+            chrome_visible,
+            self.chrome.settings.show_status,
+        )
     }
 
     /// Current player state used to build the right-click context menu.
@@ -500,6 +506,10 @@ impl App {
             }
             PanelHit::ToggleAutoUpdate => {
                 self.chrome.settings.auto_update = !self.chrome.settings.auto_update;
+            }
+            PanelHit::ToggleStatusBar => {
+                self.chrome.settings.show_status = !self.chrome.settings.show_status;
+                self.request_redraw();
             }
             PanelHit::CycleTheme => {
                 let next = self.chrome.settings.theme.next();

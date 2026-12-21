@@ -355,7 +355,7 @@ impl App {
             return;
         }
         let (avail_w, avail_h) = monitor_work_area(&window);
-        let chrome_h = windowed_chrome_height(&window);
+        let chrome_h = windowed_chrome_height(&window, self.chrome.settings.show_status);
         let (w, h) = window_for_aspect(vw, vh, avail_w, avail_h, chrome_h);
         let _ = window.request_inner_size(LogicalSize::new(w as f64, h as f64));
         // Moving the window is on us: a bigger inner size grows from the old
@@ -483,6 +483,16 @@ impl App {
             let mut frame = self.pending.take().expect("pending is set");
             frame.pts_ms = pts;
             self.last_pts = pts;
+            if frame.width != 0 && frame.height != 0 {
+                let dims = (frame.width, frame.height);
+                if self.video_dims != Some(dims) {
+                    self.video_dims = Some(dims);
+                    // Probe dims can differ from the decoded frame (rotation /
+                    // anamorphic): refit the window to the real picture so no
+                    // letterbox or pillarbox remains.
+                    self.fit_pending = self.auto_fit;
+                }
+            }
             self.current = Some(frame);
             self.seek_stale = false;
             presented = true;
@@ -557,38 +567,17 @@ impl App {
         );
     }
 
-    fn update_title(&mut self, now: i64) -> Option<String> {
+    fn update_title(&mut self, _now: i64) -> Option<String> {
         if self.last_title.elapsed().as_millis() < 400 {
             return None;
         }
         self.last_title = Instant::now();
-        let pos = self.player.position_at(now);
-        let dur = self
-            .player
-            .duration()
-            .map(|d| d.format_hms())
-            .unwrap_or_else(|| "--:--".into());
-        let state = match self.player.state() {
-            PlayState::Playing => "|>",
-            PlayState::Paused => "||",
-            PlayState::Ended | PlayState::Stopped => "[]",
-            PlayState::Empty => "",
+        let title = if self.name.is_empty() {
+            "MPC-HC Rust".to_string()
+        } else {
+            self.name.clone()
         };
-        Some(format!(
-            "{} MPC-HC Rust | {} | {} / {} | {:.2}x | vol {}{}{}",
-            state,
-            self.name,
-            pos.format_hms(),
-            dur,
-            self.player.rate(),
-            self.player.volume(),
-            if self.player.is_muted() {
-                " (muted)"
-            } else {
-                ""
-            },
-            self.subtitles.title_suffix(),
-        ))
+        Some(title)
     }
 
     /// Kick off a background GitHub release check (no-op while one is running).
@@ -611,8 +600,6 @@ impl App {
                 self.update_rx = None;
                 if update::is_newer(update::CURRENT, &tag) {
                     self.chrome.update = update::State::Available(tag.clone());
-                    // Only the startup check pops the About panel; a manual
-                    // check shows the result in the open About panel.
                     if self.chrome.settings.auto_update && !self.update_prompted {
                         self.update_prompted = true;
                         self.chrome.panel.open(crate::panel::PanelKind::About);
@@ -659,7 +646,13 @@ impl App {
             || self.chrome.menu.is_open()
             || self.chrome.panel.is_open()
             || self.chrome.context.is_open();
-        let layout = chrome::Layout::compute(dw, dh, fullscreen, chrome_visible);
+        let layout = chrome::Layout::compute(
+            dw,
+            dh,
+            fullscreen,
+            chrome_visible,
+            self.chrome.settings.show_status,
+        );
         buffer.fill(0);
         let frame = self
             .current
@@ -733,6 +726,7 @@ impl App {
         self.osd.note_drawn(now, chrome_visible && fullscreen);
         if !self.window_ready {
             self.window_ready = true;
+            text::set_ui_scale(window.scale_factor() as f32);
             diagnostic(format_args!("window ready"));
             if self.chrome.settings.auto_update {
                 self.start_update_check();
@@ -867,7 +861,7 @@ fn window_origin(mon_w: u32, mon_h: u32, inner_w: u32, inner_h: u32) -> (i32, i3
 /// the layout rules; falls back to a 1280x720 measurement before the window
 /// has a non-zero size. `inner_size` is physical px, so it is divided by the
 /// scale factor first: the fit works in logical pixels end to end.
-fn windowed_chrome_height(window: &Window) -> u32 {
+fn windowed_chrome_height(window: &Window, show_status: bool) -> u32 {
     let size = window.inner_size();
     let scale = window.scale_factor();
     let (w, h) = if size.width == 0 || size.height == 0 {
@@ -878,7 +872,7 @@ fn windowed_chrome_height(window: &Window) -> u32 {
             (size.height as f64 / scale).round() as usize,
         )
     };
-    let layout = chrome::Layout::compute(w, h, false, true);
+    let layout = chrome::Layout::compute(w, h, false, true, show_status);
     h.saturating_sub(layout.video.h) as u32
 }
 
