@@ -40,12 +40,6 @@
       <Component Id="AvCodec" Guid="*" Win64="yes">
         <File Source="$(var.StageDir)\avcodec-62.dll" KeyPath="yes" />
       </Component>
-      <Component Id="AvDevice" Guid="*" Win64="yes">
-        <File Source="$(var.StageDir)\avdevice-62.dll" KeyPath="yes" />
-      </Component>
-      <Component Id="AvFilter" Guid="*" Win64="yes">
-        <File Source="$(var.StageDir)\avfilter-11.dll" KeyPath="yes" />
-      </Component>
       <Component Id="AvFormat" Guid="*" Win64="yes">
         <File Source="$(var.StageDir)\avformat-62.dll" KeyPath="yes" />
       </Component>

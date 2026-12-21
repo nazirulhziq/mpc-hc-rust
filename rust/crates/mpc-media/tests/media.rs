@@ -139,3 +139,71 @@ fn invalid_and_missing_media_return_errors() {
         Err(MediaError::InvalidPath(_))
     ));
 }
+
+/// HD footage tagged BT.709 must be converted with the BT.709 matrix, not
+/// swscale's BT.601 default, so the colours match FFmpeg's own RGBA conversion.
+#[test]
+fn hd_bt709_yuv_conversion_matches_ffmpeg_matrix() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("bt709.mp4");
+    let generated = Command::new("ffmpeg")
+        .args([
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=size=320x240:rate=5",
+            "-frames:v",
+            "1",
+            "-pix_fmt",
+            "yuv420p",
+            "-c:v",
+            "libx264",
+            "-color_primaries",
+            "bt709",
+            "-color_trc",
+            "bt709",
+            "-colorspace",
+            "bt709",
+        ])
+        .arg(&path)
+        .status();
+    if matches!(&generated, Err(err) if err.kind() == io::ErrorKind::NotFound && std::env::var_os("CI").is_none())
+    {
+        eprintln!("skipping colour fixture: ffmpeg CLI not found on PATH");
+        return;
+    }
+    assert!(generated.unwrap().success());
+
+    // What FFmpeg itself produces for the same frame with its metadata honoured.
+    let reference = Command::new("ffmpeg")
+        .args(["-hide_banner", "-loglevel", "error", "-i"])
+        .arg(&path)
+        .args(["-frames:v", "1", "-pix_fmt", "rgba", "-f", "rawvideo", "-"])
+        .output()
+        .unwrap();
+    assert!(reference.status.success());
+
+    let mut decoder = VideoDecoder::open(&path, 0).unwrap();
+    let frame = decoder.next_frame().unwrap().expect("one frame");
+    assert_eq!(frame.rgba.len(), reference.stdout.len());
+    let max_diff = frame
+        .rgba
+        .iter()
+        .zip(&reference.stdout)
+        .map(|(a, b)| a.abs_diff(*b))
+        .max()
+        .unwrap_or(0);
+    let mean: f64 = frame
+        .rgba
+        .iter()
+        .zip(&reference.stdout)
+        .map(|(a, b)| f64::from(a.abs_diff(*b)))
+        .sum::<f64>()
+        / frame.rgba.len() as f64;
+    // swscale rounding can differ by a step between runs, but a wrong matrix
+    // (BT.601 on BT.709 data) pushes mean error far above this.
+    assert!(mean < 1.5, "mean channel error {mean:.2} (max {max_diff})");
+}

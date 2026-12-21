@@ -20,9 +20,54 @@ pub struct VideoFrame {
     pub rgba: Vec<u8>,
 }
 
+/// Everything the swscale context depends on. The colour conversion matrix and
+/// range are part of the key: HD BT.709 and SD BT.601 footage need different
+/// matrices, and the frame's own `color_range` decides limited vs full range.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ScalerKey {
+    width: u32,
+    height: u32,
+    format: Pixel,
+    /// `SWS_CS_*` matrix used for YUV -> RGB.
+    matrix: std::os::raw::c_int,
+    /// True for full-range (JPEG / yuvj*) input.
+    full_range: bool,
+}
+
 pub struct VideoDecoder {
     decoder: Decoder,
-    scaler: Option<Context>,
+    scaler: Option<(ScalerKey, Context)>,
+}
+
+/// Map the frame's colour space to the swscale matrix. Unspecified metadata
+/// falls back to the usual convention: HD and up is BT.709, below is BT.601.
+fn sws_matrix(colorspace: ffmpeg::color::Space, height: u32) -> std::os::raw::c_int {
+    use ffmpeg::color::Space as S;
+    match colorspace {
+        S::BT709 => ffi::SWS_CS_ITU709,
+        S::FCC => ffi::SWS_CS_FCC,
+        S::BT470BG | S::SMPTE170M => ffi::SWS_CS_SMPTE170M,
+        S::SMPTE240M => ffi::SWS_CS_SMPTE240M,
+        S::BT2020NCL | S::BT2020CL => ffi::SWS_CS_BT2020,
+        _ => {
+            if height >= 720 {
+                ffi::SWS_CS_ITU709
+            } else {
+                ffi::SWS_CS_SMPTE170M
+            }
+        }
+    }
+}
+
+/// True when the frame carries full-range (JPEG) YUV samples.
+fn is_full_range(range: ffmpeg::color::Range, format: Pixel) -> bool {
+    if matches!(range, ffmpeg::color::Range::JPEG) {
+        return true;
+    }
+    matches!(
+        format,
+        Pixel::YUVJ420P | Pixel::YUVJ422P | Pixel::YUVJ444P | Pixel::YUVJ440P
+    )
 }
 
 impl VideoDecoder {
@@ -51,11 +96,22 @@ impl VideoDecoder {
                 "missing pixel format or dimensions",
             ));
         }
-        if self.scaler.as_ref().is_none_or(|s| {
-            let input = s.input();
-            (input.width, input.height, input.format) != (width, height, format)
-        }) {
-            self.scaler = Some(Context::get(
+        // Read the colour tags before touching the frame buffer. swscale's
+        // defaults are limited range + BT.601; without these two values HD
+        // BT.709 footage came out with shifted hues compared with MPC-HC.
+        let colorspace = source.color_space();
+        let color_range = source.color_range();
+        let matrix = sws_matrix(colorspace, height);
+        let full_range = is_full_range(color_range, format);
+        let key = ScalerKey {
+            width,
+            height,
+            format,
+            matrix,
+            full_range,
+        };
+        if self.scaler.as_ref().is_none_or(|(k, _)| *k != key) {
+            let mut context = Context::get(
                 format,
                 width,
                 height,
@@ -63,12 +119,32 @@ impl VideoDecoder {
                 width,
                 height,
                 Flags::BILINEAR,
-            )?);
+            )?;
+            // SAFETY: coefficients table lives in libswscale and is only read
+            // during this call; context is a valid SwsContext from Context::get.
+            unsafe {
+                let table = ffi::sws_getCoefficients(matrix);
+                if table.is_null() {
+                    return Err(MediaError::InvalidFrame("no colour matrix"));
+                }
+                ffi::sws_setColorspaceDetails(
+                    context.as_mut_ptr(),
+                    table,
+                    i32::from(full_range),
+                    table,
+                    1, // RGB output is always full range
+                    0,
+                    1 << 16,
+                    1 << 16,
+                );
+            }
+            self.scaler = Some((key, context));
         }
-        let scaler = self
+        let scaler = &mut self
             .scaler
             .as_mut()
-            .ok_or(MediaError::InvalidFrame("missing scaler"))?;
+            .ok_or(MediaError::InvalidFrame("missing scaler"))?
+            .1;
         let mut dest = Video::empty();
         dest.set_format(Pixel::RGBA);
         dest.set_width(width);
