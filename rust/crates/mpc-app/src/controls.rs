@@ -505,7 +505,7 @@ impl App {
             }
             return;
         }
-        // Toolbar buttons, seek bar and volume slider.
+        // Toolbar buttons, bottom seek strip and volume slider.
         if let Some(hit) = layout.toolbar_hit(x, y) {
             match hit {
                 ToolbarHit::Seek(fraction) => {
