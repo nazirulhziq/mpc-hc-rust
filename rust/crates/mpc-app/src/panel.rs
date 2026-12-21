@@ -13,6 +13,7 @@ const MIN_W: usize = 200;
 const MIN_H: usize = 130;
 const ABOUT_LOGO: usize = 48;
 const TITLE_ICON: usize = 18;
+const MUTED: u32 = 0x9a9a9a;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PanelKind {
@@ -28,6 +29,9 @@ pub(crate) struct Settings {
     pub volume: i32,
     pub fullscreen_on_start: bool,
     pub subtitles_visible: bool,
+    /// Check GitHub for a newer release on startup (and pop the About panel
+    /// with the version when one exists).
+    pub auto_update: bool,
 }
 
 impl Default for Settings {
@@ -36,6 +40,7 @@ impl Default for Settings {
             volume: 100,
             fullscreen_on_start: false,
             subtitles_visible: true,
+            auto_update: true,
         }
     }
 }
@@ -44,10 +49,11 @@ impl Settings {
     /// Dummy persist: logs the values that a real settings store would keep.
     pub(crate) fn persist(&self) {
         crate::diagnostics::write(format_args!(
-            "mpc-app: settings saved volume={} fullscreen_on_start={} subtitles_visible={}",
+            "mpc-app: settings saved volume={} fullscreen_on_start={} subtitles_visible={} auto_update={}",
             self.volume.clamp(0, 100),
             self.fullscreen_on_start,
-            self.subtitles_visible
+            self.subtitles_visible,
+            self.auto_update
         ));
     }
 }
@@ -78,14 +84,26 @@ pub(crate) enum PanelHit {
     VolumeUp,
     ToggleFullscreenOnStart,
     ToggleSubtitles,
+    /// `[ ] Check for updates automatically` row in Settings.
+    ToggleAutoUpdate,
+    /// "Check for updates" button in About (or "Download …" when an update
+    /// is available — the handler opens the release page then).
+    CheckUpdate,
 }
 
 fn desired_size(kind: PanelKind) -> (usize, usize) {
     match kind {
-        PanelKind::Settings => (400, TITLE_H + ROW_H * 3 + 56),
+        PanelKind::Settings => (400, TITLE_H + ROW_H * 4 + 56),
         PanelKind::About => (420, TITLE_H + 96 + 64),
         PanelKind::Properties => (400, TITLE_H + ROW_H * 5 + 56),
     }
+}
+
+/// Bottom-left button in the About panel ("Check for updates" / "Download").
+fn about_update_button(p: Rect) -> Rect {
+    let close = close_rect(p);
+    let w = 168.min(close.x.saturating_sub(p.x + PAD + 8));
+    Rect::new(p.x + PAD, close.y, w, close.h)
 }
 
 /// Centered panel rectangle, clamped to the window.
@@ -104,6 +122,7 @@ struct SettingsRows {
     volume_up: Rect,
     fullscreen: Rect,
     subtitles: Rect,
+    auto_update: Rect,
     close: Rect,
 }
 
@@ -131,11 +150,14 @@ fn settings_rows(p: Rect) -> SettingsRows {
     let fullscreen = Rect::new(left, y, row_w, ROW_H);
     y += ROW_H;
     let subtitles = Rect::new(left, y, row_w, ROW_H);
+    y += ROW_H;
+    let auto_update = Rect::new(left, y, row_w, ROW_H);
     SettingsRows {
         volume_down,
         volume_up,
         fullscreen,
         subtitles,
+        auto_update,
         close: close_rect(p),
     }
 }
@@ -170,13 +192,22 @@ pub(crate) fn hit(
                 Some(PanelHit::ToggleFullscreenOnStart)
             } else if rows.subtitles.contains(x, y) {
                 Some(PanelHit::ToggleSubtitles)
+            } else if rows.auto_update.contains(x, y) {
+                Some(PanelHit::ToggleAutoUpdate)
             } else {
                 None
             }
         }
-        PanelKind::About | PanelKind::Properties => {
-            close_rect(p).contains(x, y).then_some(PanelHit::Close)
+        PanelKind::About => {
+            if close_rect(p).contains(x, y) {
+                Some(PanelHit::Close)
+            } else if about_update_button(p).contains(x, y) {
+                Some(PanelHit::CheckUpdate)
+            } else {
+                None
+            }
         }
+        PanelKind::Properties => close_rect(p).contains(x, y).then_some(PanelHit::Close),
     }
 }
 
@@ -250,6 +281,11 @@ fn draw_settings(
             settings.subtitles_visible,
             "Subtitles visible",
         ),
+        (
+            rows.auto_update,
+            settings.auto_update,
+            "Check for updates automatically",
+        ),
     ] {
         if hovered(row) {
             canvas.fill(row.x, row.y, row.w, row.h, HOVER);
@@ -262,7 +298,12 @@ fn draw_settings(
     draw_button(canvas, rows.close, "Close", hovered(rows.close), TEXT);
 }
 
-fn draw_about(canvas: &mut Canvas<'_>, p: Rect, cursor: Option<(f64, f64)>) {
+fn draw_about(
+    canvas: &mut Canvas<'_>,
+    p: Rect,
+    cursor: Option<(f64, f64)>,
+    update: &crate::update::State,
+) {
     frame(canvas, p);
     let title_y = text::center_y(p.y, TITLE_H - 4, text::SIZE_TITLE);
     text::draw_semibold(canvas, p.x + PAD, title_y, text::SIZE_TITLE, TEXT, "About");
@@ -300,10 +341,53 @@ fn draw_about(canvas: &mut Canvas<'_>, p: Rect, cursor: Option<(f64, f64)>) {
         TEXT,
         "Rust rewrite",
     );
+    // Update status line (also shown when something is available).
+    let status = crate::update::status_line(update);
+    let status_color = match update {
+        crate::update::State::Available(tag)
+            if crate::update::is_newer(crate::update::CURRENT, tag) =>
+        {
+            ACCENT
+        }
+        crate::update::State::Failed(_) => 0xd98a8a,
+        _ => MUTED,
+    };
+    let status_w = p.right().saturating_sub(PAD + text_x);
+    let status_line = text::fit(&status, status_w, body);
+    text::draw_clipped(
+        canvas,
+        text_x,
+        text_y + 26 + step * 2,
+        body,
+        status_color,
+        &status_line,
+        status_w,
+    );
 
     let close = close_rect(p);
     let hovered = cursor.is_some_and(|(x, y)| close.contains(x, y));
     draw_button(canvas, close, "Close", hovered, TEXT);
+    let check = about_update_button(p);
+    if check.w > 0 {
+        let available = matches!(
+            update,
+            crate::update::State::Available(tag)
+                if crate::update::is_newer(crate::update::CURRENT, tag)
+        );
+        let label = if available {
+            "Download update"
+        } else {
+            "Check for updates"
+        };
+        let label = text::fit(label, check.w.saturating_sub(12), text::SIZE_PANEL);
+        draw_button(
+            canvas,
+            check,
+            &label,
+            cursor.is_some_and(|(x, y)| check.contains(x, y)),
+            if available { ACCENT } else { TEXT },
+        );
+    }
 }
 
 fn draw_properties(
@@ -381,7 +465,7 @@ pub(crate) fn draw(
     canvas.shade(0, 0, canvas.width, canvas.height);
     match kind {
         PanelKind::Settings => draw_settings(canvas, p, settings, cursor),
-        PanelKind::About => draw_about(canvas, p, cursor),
+        PanelKind::About => draw_about(canvas, p, cursor, &view.state.update),
         PanelKind::Properties => draw_properties(canvas, p, view, cursor),
     }
     true

@@ -30,7 +30,12 @@ pub(crate) enum Icon {
     FastForward,
     StepFrame,
     OpenFolder,
+    /// Speaker with three arcs (full volume).
     Volume,
+    /// Speaker with two arcs.
+    VolumeMed,
+    /// Speaker with a single arc (low volume).
+    VolumeLow,
     Mute,
     Fullscreen,
     Playlist,
@@ -39,7 +44,7 @@ pub(crate) enum Icon {
 
 /// All icons in declaration order (used by tests).
 #[cfg(test)]
-pub(crate) const ALL: [Icon; 14] = [
+pub(crate) const ALL: [Icon; 16] = [
     Icon::Play,
     Icon::Pause,
     Icon::Stop,
@@ -50,6 +55,8 @@ pub(crate) const ALL: [Icon; 14] = [
     Icon::StepFrame,
     Icon::OpenFolder,
     Icon::Volume,
+    Icon::VolumeMed,
+    Icon::VolumeLow,
     Icon::Mute,
     Icon::Fullscreen,
     Icon::Playlist,
@@ -176,6 +183,35 @@ static VOLUME: &[Shape] = &[
     },
 ];
 
+static VOLUME_MED: &[Shape] = &[
+    Shape::Fill(SPEAKER),
+    Shape::Arc {
+        c: (11.2, 12.0),
+        r: 4.2,
+        from: -42.0,
+        to: 42.0,
+        w: 2.0,
+    },
+    Shape::Arc {
+        c: (11.2, 12.0),
+        r: 7.0,
+        from: -42.0,
+        to: 42.0,
+        w: 2.0,
+    },
+];
+
+static VOLUME_LOW: &[Shape] = &[
+    Shape::Fill(SPEAKER),
+    Shape::Arc {
+        c: (11.2, 12.0),
+        r: 4.2,
+        from: -42.0,
+        to: 42.0,
+        w: 2.0,
+    },
+];
+
 static MUTE: &[Shape] = &[
     Shape::Fill(SPEAKER),
     Shape::Line(&[(14.6, 9.2), (20.0, 14.8)], 2.2),
@@ -242,6 +278,8 @@ fn shapes(icon: Icon) -> &'static [Shape] {
         Icon::StepFrame => STEP_FRAME,
         Icon::OpenFolder => OPEN_FOLDER,
         Icon::Volume => VOLUME,
+        Icon::VolumeMed => VOLUME_MED,
+        Icon::VolumeLow => VOLUME_LOW,
         Icon::Mute => MUTE,
         Icon::Fullscreen => FULLSCREEN,
         Icon::Playlist => PLAYLIST,
@@ -327,6 +365,32 @@ pub(crate) fn draw(
     blit(canvas, &mask, x, y, color);
 }
 
+/// Draw `icon` at `(x, y)` with a global alpha multiplier (ghost overlays).
+pub(crate) fn draw_alpha(
+    canvas: &mut Canvas<'_>,
+    icon: Icon,
+    x: usize,
+    y: usize,
+    size: usize,
+    color: u32,
+    alpha: f32,
+) {
+    if size == 0 || alpha <= 0.0 || x >= canvas.width || y >= canvas.height {
+        return;
+    }
+    let a = alpha.clamp(0.0, 1.0);
+    let mask = rasterize(icon, size);
+    for my in 0..mask.h {
+        for mx in 0..mask.w {
+            let cov = mask.data[my * mask.w + mx];
+            if cov == 0 {
+                continue;
+            }
+            canvas.blend(x + mx, y + my, color, f32::from(cov) / 255.0 * a);
+        }
+    }
+}
+
 /// Draw `icon` centered inside `rect`; empty rects are a no-op.
 pub(crate) fn draw_centered(
     canvas: &mut Canvas<'_>,
@@ -380,6 +444,37 @@ pub(crate) fn fill_disc(canvas: &mut Canvas<'_>, cx: usize, cy: usize, radius: u
         cy.saturating_sub(radius),
         color,
     );
+}
+
+/// Translucent disc for the ghost play/pause overlay.
+pub(crate) fn fill_disc_alpha(
+    canvas: &mut Canvas<'_>,
+    cx: usize,
+    cy: usize,
+    radius: usize,
+    color: u32,
+    alpha: f32,
+) {
+    if radius == 0 || alpha <= 0.0 {
+        return;
+    }
+    let d = radius * 2;
+    let r = radius as f32;
+    let mask = supersample(d, d, |px, py| {
+        let (dx, dy) = (px - r, py - r);
+        dx * dx + dy * dy <= r * r
+    });
+    let a = alpha.clamp(0.0, 1.0);
+    let (ox, oy) = (cx.saturating_sub(radius), cy.saturating_sub(radius));
+    for my in 0..mask.h {
+        for mx in 0..mask.w {
+            let cov = mask.data[my * mask.w + mx];
+            if cov == 0 {
+                continue;
+            }
+            canvas.blend(ox + mx, oy + my, color, f32::from(cov) / 255.0 * a);
+        }
+    }
 }
 
 fn rounded_inside(px: f32, py: f32, w: f32, h: f32, r: f32) -> bool {

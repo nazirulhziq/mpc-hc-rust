@@ -52,6 +52,7 @@ use winit::window::{Window, WindowId};
 
 mod sidecars;
 mod subtitle_render;
+mod update;
 
 use diagnostics::{report_error, write as diagnostic};
 use menu::Action;
@@ -133,6 +134,13 @@ struct App {
     auto_fit: bool,
     /// A fit was requested before the window existed; apply it once it does.
     fit_pending: bool,
+    /// After a seek the held frame is stale: let the first decoded frame at
+    /// the new position replace it even if its pts is slightly ahead.
+    seek_stale: bool,
+    /// Pending GitHub update check (result arrives on this channel).
+    update_rx: Option<std::sync::mpsc::Receiver<Result<String, String>>>,
+    /// True once the startup check already popped the About panel.
+    update_prompted: bool,
     favourites: favourites::Favourites,
     playlist: Playlist,
     dropped: Vec<PathBuf>,
@@ -216,6 +224,9 @@ impl App {
             video_dims: None,
             auto_fit: true,
             fit_pending: false,
+            seek_stale: false,
+            update_rx: None,
+            update_prompted: false,
             favourites: favourites::Favourites::load_default(),
             playlist: Playlist::default(),
             dropped: Vec::new(),
@@ -383,6 +394,9 @@ impl App {
                 let position = self.player.position_at(now).as_ms();
                 self.reset_output(position);
                 self.last_pts = position;
+                // Keep showing the pre-seek frame (no black flash) until the
+                // decoder delivers the frame at the new position.
+                self.seek_stale = true;
             }
             Err(e) => diagnostic(format_args!("mpc-app: seek failed: {e}")),
         }
@@ -430,7 +444,8 @@ impl App {
         self.resampler.reset();
         self.pacer.seek(position_ms);
         self.pending = None;
-        self.current = None;
+        // `current` is intentionally kept: holding the old frame while the
+        // decoder repositions avoids the black flash during seeks.
         self.last_pts = 0;
     }
 
@@ -456,13 +471,14 @@ impl App {
                 Some(_) => self.last_pts + 33,
                 None => break,
             };
-            if pts > position_ms && self.current.is_some() {
+            if pts > position_ms && self.current.is_some() && !self.seek_stale {
                 break;
             }
             let mut frame = self.pending.take().expect("pending is set");
             frame.pts_ms = pts;
             self.last_pts = pts;
             self.current = Some(frame);
+            self.seek_stale = false;
             presented = true;
             if pts + 500 < position_ms {
                 continue;
@@ -569,6 +585,54 @@ impl App {
         ))
     }
 
+    /// Kick off a background GitHub release check (no-op while one is running).
+    pub(crate) fn start_update_check(&mut self) {
+        if self.update_rx.is_some() {
+            return;
+        }
+        self.chrome.update = update::State::Checking;
+        self.update_rx = Some(update::spawn_check());
+        self.request_redraw();
+    }
+
+    /// Drain the background update check. Returns true while one is pending.
+    fn poll_update(&mut self) -> bool {
+        let Some(rx) = &self.update_rx else {
+            return false;
+        };
+        match rx.try_recv() {
+            Ok(Ok(tag)) => {
+                self.update_rx = None;
+                if update::is_newer(update::CURRENT, &tag) {
+                    self.chrome.update = update::State::Available(tag.clone());
+                    // Only the startup check pops the About panel; a manual
+                    // check shows the result in the open About panel.
+                    if self.chrome.settings.auto_update && !self.update_prompted {
+                        self.update_prompted = true;
+                        self.chrome.panel.open(crate::panel::PanelKind::About);
+                    }
+                    self.request_redraw();
+                } else {
+                    self.chrome.update = update::State::UpToDate;
+                    self.request_redraw();
+                }
+                false
+            }
+            Ok(Err(e)) => {
+                self.update_rx = None;
+                diagnostic(format_args!("mpc-app: update check failed: {e}"));
+                self.chrome.update = update::State::Failed(e);
+                self.request_redraw();
+                false
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => true,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                self.update_rx = None;
+                false
+            }
+        }
+    }
+
     fn present(&mut self) -> Result<(), softbuffer::SoftBufferError> {
         let (Some(window), Some(surface)) = (&self.window, &mut self.surface) else {
             return Ok(());
@@ -655,6 +719,7 @@ impl App {
                 rate,
                 video_size,
                 name: &self.name,
+                now_ms: now,
             };
             chrome::draw(&mut canvas, &view);
         }
@@ -663,6 +728,9 @@ impl App {
         if !self.window_ready {
             self.window_ready = true;
             diagnostic(format_args!("window ready"));
+            if self.chrome.settings.auto_update {
+                self.start_update_check();
+            }
         }
         if self.current.is_some() && !self.presented_video {
             self.presented_video = true;
@@ -976,8 +1044,13 @@ impl ApplicationHandler for App {
         if self.fit_pending {
             self.fit_window_to_video();
         }
+        let checking = self.poll_update();
         if self.player.state() == PlayState::Empty {
-            event_loop.set_control_flow(ControlFlow::Wait);
+            event_loop.set_control_flow(if checking {
+                ControlFlow::Poll
+            } else {
+                ControlFlow::Wait
+            });
             return;
         }
         event_loop.set_control_flow(ControlFlow::Poll);
@@ -997,7 +1070,20 @@ impl ApplicationHandler for App {
         self.pump_audio_decode(pos);
         self.pump_audio();
         let subtitle_changed = self.subtitles.update(pos);
-        if self.advance_video(pos) || subtitle_changed || self.osd.needs_redraw(now) {
+        let flash_active = self
+            .chrome
+            .flash
+            .is_some_and(|f| now - f.at_ms < chrome::FLASH_MS);
+        if flash_active
+            && self
+                .chrome
+                .flash
+                .is_some_and(|f| now - f.at_ms >= chrome::FLASH_MS)
+        {
+            self.chrome.flash = None;
+        }
+        if self.advance_video(pos) || subtitle_changed || self.osd.needs_redraw(now) || flash_active
+        {
             self.request_redraw();
         }
         if let Some(title) = self.update_title(now) {

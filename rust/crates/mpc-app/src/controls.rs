@@ -130,6 +130,10 @@ impl App {
             Err(e) => diagnostic(format_args!("mpc-app: play/pause failed: {e}")),
         }
         self.osd.reveal(now);
+        self.chrome.flash = Some(crate::chrome::Flash {
+            playing: self.player.state() == PlayState::Playing,
+            at_ms: now,
+        });
         self.request_redraw();
     }
 
@@ -493,6 +497,21 @@ impl App {
                 let on = !self.subtitles.is_enabled();
                 self.subtitles.set_enabled(on);
                 self.chrome.settings.subtitles_visible = on;
+            }
+            PanelHit::ToggleAutoUpdate => {
+                self.chrome.settings.auto_update = !self.chrome.settings.auto_update;
+            }
+            PanelHit::CheckUpdate => {
+                let available = matches!(
+                    &self.chrome.update,
+                    crate::update::State::Available(tag)
+                        if crate::update::is_newer(crate::update::CURRENT, tag)
+                );
+                if available {
+                    crate::update::open_url(crate::update::RELEASES_URL);
+                } else {
+                    self.start_update_check();
+                }
             }
         }
         self.chrome.settings.persist();

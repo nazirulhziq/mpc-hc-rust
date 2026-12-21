@@ -23,6 +23,8 @@ pub(crate) const ACCENT: u32 = 0x3d8bfd;
 pub(crate) const BORDER: u32 = 0x3c3c3c;
 pub(crate) const DROPDOWN_BORDER: u32 = 0x4a4a4a;
 pub(crate) const HOVER: u32 = 0x3a3a3a;
+/// Background of an engaged toolbar button (playing / paused).
+pub(crate) const ACTIVE_BG: u32 = 0x2a3f66;
 pub(crate) const TRACK_BG: u32 = 0x4a4a4a;
 
 // ---------------------------------------------------------------------------
@@ -41,7 +43,7 @@ const EDGE: usize = 4;
 const GAP: usize = 6;
 const THUMB_H: usize = 18;
 const SEEK_MIN: usize = 40;
-const VOL_ICON_W: usize = 16;
+const VOL_ICON_W: usize = ICON_PX;
 const VOL_ICON_GAP: usize = 4;
 const VOL_TRACK_W: usize = 52;
 const VOL_W: usize = VOL_ICON_W + VOL_ICON_GAP + VOL_TRACK_W;
@@ -541,13 +543,27 @@ pub(crate) struct Chrome {
     pub context: crate::context::ContextMenu,
     pub panel: PanelState,
     pub settings: Settings,
+    /// Last result of the GitHub update check.
+    pub update: crate::update::State,
     /// Video Size / Aspect > Fill: stretch the picture to the video area
     /// instead of auto-fitting with the source aspect ratio.
     pub fill: bool,
     pub always_on_top: bool,
     pub cursor: Option<(f64, f64)>,
+    /// Big translucent play/pause glyph shown for a moment after a toggle.
+    pub flash: Option<Flash>,
     drag: Drag,
     scrub: Option<Scrub>,
+}
+
+/// Duration of the ghost play/pause overlay after a click-toggle.
+pub(crate) const FLASH_MS: i64 = 550;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Flash {
+    /// True when playback just started (play glyph), false when paused.
+    pub playing: bool,
+    pub at_ms: i64,
 }
 
 impl Chrome {
@@ -616,6 +632,8 @@ pub(crate) struct ChromeView<'a> {
     pub rate: f64,
     pub video_size: Option<(u32, u32)>,
     pub name: &'a str,
+    /// Playback clock (`now_ms()`), used to fade the ghost overlay.
+    pub now_ms: i64,
 }
 
 /// Draw a padded text button (panels); highlights on hover.
@@ -693,6 +711,20 @@ fn draw_slider(
     icons::fill_disc(canvas, cx, mid, radius, thumb);
 }
 
+/// Speaker icon matching the current level: three / two / one arc, or the
+/// muted speaker-with-x when muted or at zero.
+pub(crate) fn volume_icon(volume: i32, muted: bool) -> Icon {
+    if muted || volume <= 0 {
+        Icon::Mute
+    } else if volume < 34 {
+        Icon::VolumeLow
+    } else if volume < 67 {
+        Icon::VolumeMed
+    } else {
+        Icon::Volume
+    }
+}
+
 fn draw_toolbar(canvas: &mut Canvas<'_>, view: &ChromeView<'_>, bar: Rect) {
     canvas.fill(bar.x, bar.y, bar.w, bar.h, TOOLBAR_BG);
     canvas.fill(bar.x, bar.y, bar.w, 1, BORDER);
@@ -721,25 +753,50 @@ fn draw_toolbar(canvas: &mut Canvas<'_>, view: &ChromeView<'_>, bar: Rect) {
         true,
         button_color(hovered(b.open), true),
     );
-    for (icon, rect) in [
-        (Icon::Play, b.play),
-        (Icon::Pause, b.pause),
-        (Icon::Stop, b.stop),
-        (Icon::Prev, b.prev),
-        (Icon::Rewind, b.rewind),
-        (Icon::FastForward, b.fast_forward),
-        (Icon::Next, b.next),
-        (Icon::StepFrame, b.step_frame),
+    // Play / pause reflect the current state: the active mode is drawn in the
+    // accent colour with a lit background + underline so it is obvious whether
+    // the player is playing or paused (also visible while the mouse is away).
+    let playing = view.play_state == PlayState::Playing;
+    let paused = view.play_state == PlayState::Paused;
+    for (icon, rect, active) in [
+        (
+            Icon::Play,
+            b.play,
+            paused || view.play_state == PlayState::Ended,
+        ),
+        (Icon::Pause, b.pause, playing),
+        (Icon::Stop, b.stop, false),
+        (Icon::Prev, b.prev, false),
+        (Icon::Rewind, b.rewind, false),
+        (Icon::FastForward, b.fast_forward, false),
+        (Icon::Next, b.next, false),
+        (Icon::StepFrame, b.step_frame, false),
     ] {
-        draw(
-            canvas,
-            icon,
-            rect,
-            transport,
-            button_color(hovered(rect), transport),
-        );
+        if rect.w == 0 || rect.h == 0 {
+            continue;
+        }
+        if active && transport {
+            icons::fill_rounded(canvas, rect.x, rect.y, rect.w, rect.h, 5.0, ACTIVE_BG);
+            canvas.fill(rect.x + 4, rect.y, rect.w.saturating_sub(8), 1, ACCENT);
+            canvas.fill(
+                rect.x + 4,
+                rect.bottom().saturating_sub(2),
+                rect.w.saturating_sub(8),
+                2,
+                ACCENT,
+            );
+            icons::draw_centered(canvas, icon, rect, ICON_PX, ACCENT);
+        } else {
+            draw(
+                canvas,
+                icon,
+                rect,
+                transport,
+                button_color(hovered(rect), transport),
+            );
+        }
     }
-    let mute_icon = if view.muted { Icon::Mute } else { Icon::Volume };
+    let mute_icon = volume_icon(view.volume, view.muted);
     let mute_color = if view.muted {
         ACCENT
     } else {
@@ -788,9 +845,10 @@ fn draw_toolbar(canvas: &mut Canvas<'_>, view: &ChromeView<'_>, bar: Rect) {
         draw_slider(canvas, track, fraction, ACCENT, false, true);
     }
     if let Some(icon) = view.layout.volume_icon {
-        let icon_kind = if view.muted { Icon::Mute } else { Icon::Volume };
+        let icon_kind = volume_icon(view.volume, view.muted);
         let color = if view.muted { ACCENT } else { TEXT };
-        icons::draw_centered(canvas, icon_kind, icon, ICON_PX.min(icon.h), color);
+        let size = ICON_PX.min(icon.w).min(icon.h);
+        icons::draw_centered(canvas, icon_kind, icon, size, color);
     }
 }
 
@@ -814,18 +872,121 @@ fn draw_status(canvas: &mut Canvas<'_>, view: &ChromeView<'_>, bar: Rect) {
     text::draw_clipped(canvas, bar.x + 8, ty, size, TEXT, &label, inner);
 }
 
+/// Big translucent play / pause glyph centred on the video for a moment after
+/// a click-toggle, so the state change is visible even without the cursor on
+/// the control bar.
+fn draw_flash(canvas: &mut Canvas<'_>, view: &ChromeView<'_>) {
+    let Some(flash) = view.state.flash else {
+        return;
+    };
+    let elapsed = view.now_ms - flash.at_ms;
+    if !(0..FLASH_MS).contains(&elapsed) {
+        return;
+    }
+    let v = view.layout.video;
+    if v.w < 96 || v.h < 96 {
+        return;
+    }
+    let progress = elapsed as f32 / FLASH_MS as f32;
+    // Hold near-opaque for the first third, then fade out.
+    let fade = if progress < 0.35 {
+        1.0
+    } else {
+        1.0 - (progress - 0.35) / 0.65
+    };
+    let radius = 44.min(v.w / 4).min(v.h / 4);
+    let cx = v.x + v.w / 2;
+    let cy = v.y + v.h / 2;
+    icons::fill_disc_alpha(canvas, cx, cy, radius, 0x101010, 0.62 * fade);
+    let icon = if flash.playing {
+        Icon::Play
+    } else {
+        Icon::Pause
+    };
+    let size = (radius * 3 / 2).clamp(24, 72);
+    icons::draw_alpha(
+        canvas,
+        icon,
+        cx.saturating_sub(size / 2),
+        cy.saturating_sub(size / 2),
+        size,
+        0xffffff,
+        0.92 * fade,
+    );
+}
+
+/// Hover / drag readout above the seek bar: a marker at the cursor plus the
+/// exact target timestamp, so scrubbing is precise in windowed mode too.
+fn draw_seek_preview(canvas: &mut Canvas<'_>, view: &ChromeView<'_>) {
+    let (Some(track), Some(row), Some(cursor), Some(duration)) = (
+        view.layout.seek,
+        view.layout.seek_row,
+        view.state.cursor,
+        view.duration_ms,
+    ) else {
+        return;
+    };
+    let dragging = view.state.dragging_seek();
+    let (hovered, cx) = (
+        dragging || row.contains(cursor.0, cursor.1),
+        cursor.0.round() as usize,
+    );
+    if !hovered {
+        return;
+    }
+    let fraction = view
+        .state
+        .seek_target()
+        .unwrap_or_else(|| ms_to_fraction(0, duration.max(1)));
+    let target_ms = fraction_to_ms(fraction, duration);
+    let label = stamp(target_ms);
+    let size = text::SIZE_STATUS;
+    let tw = text::width(size, &label);
+    let box_w = tw + 14;
+    let box_h = 22;
+    let bx = (cx.saturating_sub(box_w / 2))
+        .min(canvas.width.saturating_sub(box_w))
+        .max(track.x.min(canvas.width.saturating_sub(box_w)));
+    let above = row.y >= box_h + 6;
+    let by = if above {
+        row.y - box_h - 4
+    } else {
+        row.bottom() + 4
+    };
+    if by + box_h <= canvas.height {
+        canvas.fill(bx, by, box_w, box_h, 0x0d0d0d);
+        canvas.fill(bx, by, box_w, 1, DROPDOWN_BORDER);
+        canvas.fill(bx, by + box_h - 1, box_w, 1, DROPDOWN_BORDER);
+        let ty = text::center_y(by, box_h, size);
+        text::draw(canvas, bx + 7, ty, size, TEXT, &label);
+    }
+    // Hover marker on the track itself.
+    if !dragging && track.w > 0 {
+        let mx = cx.clamp(track.x, (track.x + track.w).saturating_sub(1));
+        canvas.fill(
+            mx.saturating_sub(1),
+            row.y + 3,
+            2,
+            row.h.saturating_sub(1),
+            ACCENT,
+        );
+    }
+}
+
 /// Draw the whole chrome (menu bar, bottom control bar, status bar, open
 /// dropdown and panel) into `canvas` when `layout` has any chrome rects.
 pub(crate) fn draw(canvas: &mut Canvas<'_>, view: &ChromeView<'_>) {
     let layout = view.layout;
     let cursor = view.state.cursor;
     let menus = crate::menu::menus(view.favourites);
+    draw_flash(canvas, view);
     if layout.menu.is_some() {
         crate::menu::draw_bar(canvas, &menus, &view.state.menu, cursor);
     }
     if let Some(bar) = layout.toolbar {
         draw_toolbar(canvas, view, bar);
     }
+    draw_seek_preview(canvas, view);
     if let Some(bar) = layout.status {
         draw_status(canvas, view, bar);
     }
@@ -1235,6 +1396,7 @@ mod tests {
                 rate: 1.0,
                 video_size: Some((320, 180)),
                 name: "clip.mp4",
+                now_ms: 0,
             };
             let mut canvas = Canvas::new(&mut pixels, w, h);
             draw(&mut canvas, &view);
@@ -1258,6 +1420,7 @@ mod tests {
             rate: 1.0,
             video_size: None,
             name: "",
+            now_ms: 0,
         };
         let mut canvas = Canvas::new(&mut pixels, 64, 40);
         draw(&mut canvas, &view);
@@ -1304,6 +1467,7 @@ mod tests {
             rate: 1.0,
             video_size: Some((320, 180)),
             name: "clip.mp4",
+            now_ms: 0,
         };
         let mut canvas = Canvas::new(&mut pixels, w, h);
         draw(&mut canvas, &view);
@@ -1409,9 +1573,129 @@ mod tests {
                 rate: 1.0,
                 video_size: Some((640, 360)),
                 name: "one.mp4",
+                now_ms: 0,
             };
             let mut canvas = Canvas::new(&mut pixels, w, h);
             draw(&mut canvas, &view);
         }
+    }
+}
+
+#[cfg(test)]
+mod feedback_tests {
+    use super::*;
+    use mpc_player::PlayState;
+
+    #[test]
+    fn volume_icon_tracks_the_level() {
+        assert_eq!(volume_icon(0, false), Icon::Mute);
+        assert_eq!(volume_icon(10, false), Icon::VolumeLow);
+        assert_eq!(volume_icon(33, false), Icon::VolumeLow);
+        assert_eq!(volume_icon(50, false), Icon::VolumeMed);
+        assert_eq!(volume_icon(66, false), Icon::VolumeMed);
+        assert_eq!(volume_icon(90, false), Icon::Volume);
+        assert_eq!(volume_icon(100, false), Icon::Volume);
+        assert_eq!(volume_icon(80, true), Icon::Mute);
+    }
+
+    fn render(width: usize, height: usize, mutate: impl FnOnce(&mut Chrome)) -> Vec<u32> {
+        let layout = Layout::compute(width, height, false, true);
+        let mut chrome = Chrome::default();
+        mutate(&mut chrome);
+        let mut pixels = vec![0u32; width * height];
+        let view = ChromeView {
+            layout: &layout,
+            state: &chrome,
+            favourites: &[],
+            play_state: PlayState::Playing,
+            position_ms: 1_000,
+            duration_ms: Some(60_000),
+            volume: 80,
+            muted: false,
+            rate: 1.0,
+            video_size: Some((1280, 720)),
+            name: "clip.mp4",
+            now_ms: 10_000,
+        };
+        let mut canvas = Canvas::new(&mut pixels, width, height);
+        draw(&mut canvas, &view);
+        pixels
+    }
+
+    #[test]
+    fn ghost_play_pause_overlay_shows_only_while_flash_is_fresh() {
+        let v = Layout::compute(1280, 720, false, true).video;
+        let cx = v.x + v.w / 2;
+        let cy = v.y + v.h / 2;
+        let fresh = render(1280, 720, |c| {
+            c.flash = Some(Flash {
+                playing: true,
+                at_ms: 10_000,
+            })
+        });
+        let stale = render(1280, 720, |c| {
+            c.flash = Some(Flash {
+                playing: true,
+                at_ms: 0,
+            })
+        });
+        assert_ne!(fresh[cy * 1280 + cx], stale[cy * 1280 + cx]);
+        assert_eq!(stale[cy * 1280 + cx], 0, "no glyph once the flash expired");
+    }
+
+    #[test]
+    fn seek_hover_shows_a_preview_box_above_the_bar() {
+        let layout = Layout::compute(1280, 720, false, true);
+        let bar = layout.toolbar.expect("control bar");
+        let track = layout.seek.expect("seek track");
+        let x = track.x as f64 + track.w as f64 / 2.0;
+        let y = bar.y as f64 + bar.h as f64 / 2.0;
+        let plain = render(1280, 720, |_| {});
+        let hovered = render(1280, 720, |c| c.cursor = Some((x, y)));
+        let box_y = bar.y - 26;
+        let changed = (box_y..box_y + 22).any(|oy| {
+            (track.x..track.x + track.w).any(|ox| hovered[oy * 1280 + ox] != plain[oy * 1280 + ox])
+        });
+        assert!(changed, "time preview box must paint above the seek bar");
+    }
+
+    #[test]
+    fn active_play_or_pause_button_is_accented() {
+        let layout = Layout::compute(1280, 720, false, true);
+        let b = layout.buttons;
+        // Paused → play button shows the accent underline.
+        let paused = Chrome::default();
+        let mut pixels = vec![0u32; 1280 * 720];
+        let view = ChromeView {
+            layout: &layout,
+            state: &paused,
+            favourites: &[],
+            play_state: PlayState::Paused,
+            position_ms: 0,
+            duration_ms: Some(60_000),
+            volume: 80,
+            muted: false,
+            rate: 1.0,
+            video_size: Some((1280, 720)),
+            name: "clip.mp4",
+            now_ms: 0,
+        };
+        let mut canvas = Canvas::new(&mut pixels, 1280, 720);
+        draw(&mut canvas, &view);
+        let row = b.play.bottom().saturating_sub(1);
+        let x = b.play.x + b.play.w / 2;
+        assert_eq!(pixels[row * 1280 + x], ACCENT);
+        // Playing → pause button is accented, play is not.
+        let mut pixels = vec![0u32; 1280 * 720];
+        let view = ChromeView {
+            play_state: PlayState::Playing,
+            ..view
+        };
+        let mut canvas = Canvas::new(&mut pixels, 1280, 720);
+        draw(&mut canvas, &view);
+        assert_eq!(pixels[row * 1280 + x], TOOLBAR_BG);
+        let row = b.pause.bottom().saturating_sub(1);
+        let x = b.pause.x + b.pause.w / 2;
+        assert_eq!(pixels[row * 1280 + x], ACCENT);
     }
 }
