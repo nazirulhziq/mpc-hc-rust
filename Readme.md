@@ -33,8 +33,10 @@ Linux install and runtime dependencies: see [ZORIN.md](ZORIN.md).
 - Thin **seek strip** above the transport row: progress track, knob, `mm:ss / mm:ss`
   readout. Hovering the *track* shows a time bubble at the cursor position and a marker
   on the bar; hovering the volume slider does not.
-- Transport row underneath: `play · pause · stop · |◀ prev · ◀◀ back · ▶▶ forward · ▶| next · step`,
-  then the volume icon + slider and fullscreen on the right. No open-folder button in the
+- Transport row underneath: `play · pause · stop · |◀ prev · ◀◀ slower · ▶▶ faster · ▶| next · step`,
+  then the volume icon + slider and fullscreen on the right. The double-arrow buttons step the
+  playback speed down/up (0.25x … 5x ladder, audio resampled to match, badge `Speed 1.50x`
+  in the video corner; jumps of 5/10/30 s live in `Navigate`). No open-folder button in the
   toolbar — use `File → Open` or **O**.
 - The active transport state is highlighted (pause glows while playing, play glows while
   paused); clicking the video shows a translucent **ghost play/pause disc** that fades out.
@@ -47,6 +49,13 @@ Linux install and runtime dependencies: see [ZORIN.md](ZORIN.md).
   `Options → Settings → Show status bar (stats)`.
 - Right-click context menu on the video (play/pause, stop, seek, fullscreen, subtitle,
   properties, …).
+- Menus follow the classic grouping: `File` (open, properties, close), `View` (status bar,
+  playlist, fullscreen, on top, auto-fit/stretch, half/normal/double size), `Play`
+  (transport, step, speed, volume, mute), `Navigate`, `Favourites`, `Subtitle`,
+  `Options` (settings, properties, theme picks), `Help` (about, check for updates).
+- `Properties` shows the container, file size, media length, created date, video stream
+  (codec · resolution · fps), audio stream (codec · sample rate · layout), stream counts,
+  plus live state/position/speed/volume.
 - Appearance: `Options → Settings` — dark / mid / light / midnight themes, five accent
   colours, and the app icon picker.
 
@@ -147,7 +156,8 @@ Earlier milestone notes and the parity audit live in
 ## Known gaps / next
 
 - `Play → Filters…` / `Shaders…` panels (decoder chain info, HQ scaling toggle).
-- Richer `Properties` (container, codecs, fps, sample rate, file size, path).
+- Properties does not show codec bitrates or per-stream language/title yet.
+- Speed changes resample audio (pitch follows speed); no time-stretch / pitch preservation.
 - Settings are not persisted across restarts yet (theme/volume/status rebuild each launch).
 - Hardware decode (D3D11/DXVA, VAAPI), no WASAPI exclusive, no DVD/Blu-ray, no HTTP/RTSP.
 - Linux update installs via the desktop package handler instead of silently.
