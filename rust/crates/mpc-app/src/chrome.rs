@@ -555,8 +555,12 @@ pub(crate) enum Drag {
 #[derive(Default)]
 pub(crate) struct Chrome {
     pub menu: crate::menu::MenuState,
+    pub context: crate::context::ContextMenu,
     pub panel: PanelState,
     pub settings: Settings,
+    /// Video Size / Aspect > Fill: stretch the picture to the video area
+    /// instead of auto-fitting with the source aspect ratio.
+    pub fill: bool,
     pub always_on_top: bool,
     pub cursor: Option<(f64, f64)>,
     drag: Drag,
@@ -857,7 +861,14 @@ pub(crate) fn draw(canvas: &mut Canvas<'_>, view: &ChromeView<'_>) {
         draw_status(canvas, view, bar);
     }
     crate::menu::draw_dropdown(canvas, &menus, &view.state.menu, cursor);
-    crate::panel::draw(canvas, &view.state.panel, &view.state.settings, cursor);
+    crate::panel::draw(
+        canvas,
+        &view.state.panel,
+        &view.state.settings,
+        cursor,
+        view,
+    );
+    crate::context::draw(canvas, &view.state.context, cursor);
 }
 
 #[cfg(test)]
