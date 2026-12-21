@@ -796,7 +796,9 @@ fn draw_toolbar(canvas: &mut Canvas<'_>, view: &ChromeView<'_>, bar: Rect) {
             );
         }
     }
-    let mute_icon = volume_icon(view.volume, view.muted);
+    // The mute button is always the speaker-with-x; the level icon lives at
+    // the start of the slider so the two never read as duplicates.
+    let mute_icon = Icon::Mute;
     let mute_color = if view.muted {
         ACCENT
     } else {
