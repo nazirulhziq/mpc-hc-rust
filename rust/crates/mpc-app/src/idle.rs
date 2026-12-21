@@ -1,7 +1,7 @@
 use winit::window::{Icon, Window};
 
 use crate::chrome::Rect;
-use crate::font::{Canvas, GLYPH_WIDTH};
+use crate::text::{self, Canvas};
 
 const LOGO_SIZE: usize = 48;
 const LOGO: &[u8; LOGO_SIZE * LOGO_SIZE * 4] = include_bytes!("../assets/mpc-hc-48.rgba");
@@ -70,9 +70,9 @@ fn draw_rgba(
 /// inside the video `area`.
 pub(crate) fn draw(canvas: &mut Canvas<'_>, window: &Window, area: Rect) {
     let hint = hint(window);
-    let hint_chars = hint.chars().count() * GLYPH_WIDTH;
-    let text_scale = if area.w >= hint_chars * 2 + 16 { 2 } else { 1 };
-    let hint_h = 7 * text_scale;
+    let size = text::SIZE_HINT;
+    let hint_w = text::width(size, hint);
+    let hint_h = text::line_height(size);
     let gap = SPLASH_GAP;
     let can_double = area.w >= SPLASH_W * 2 && area.h >= SPLASH_H * 2 + gap * 2 + hint_h;
     let scale = if can_double { 2 } else { 1 };
@@ -82,13 +82,15 @@ pub(crate) fn draw(canvas: &mut Canvas<'_>, window: &Window, area: Rect) {
     let x = area.x + area.w.saturating_sub(sw) / 2;
     let y = area.y + area.h.saturating_sub(total) / 2;
     draw_rgba(canvas, SPLASH, SPLASH_W, SPLASH_H, x, y, scale, 0);
-    let text_w = hint_chars * text_scale;
-    canvas.text(
-        area.x + area.w.saturating_sub(text_w) / 2,
+    let text_x = area.x + area.w.saturating_sub(hint_w) / 2;
+    text::draw_clipped(
+        canvas,
+        text_x,
         y + sh + gap,
-        hint,
-        text_scale,
+        size,
         HINT_COLOR,
+        hint,
+        area.w.saturating_sub(text_x.saturating_sub(area.x)),
     );
 }
 

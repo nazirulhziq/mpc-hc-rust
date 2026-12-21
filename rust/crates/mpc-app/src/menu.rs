@@ -9,13 +9,13 @@ use crate::chrome::{
     Rect, ACCENT, BORDER, DROPDOWN_BG, DROPDOWN_BORDER, HOVER, MENU_BG, MENU_H, TEXT, WHITE,
 };
 use crate::favourites::Favourite;
-use crate::font::{text_width, Canvas};
+use crate::text::{self, Canvas};
 
-pub(crate) const ITEM_HEIGHT: usize = 22;
-const SEPARATOR_HEIGHT: usize = 7;
-const ITEM_PAD: usize = 10;
-const TITLE_PAD_WIDE: usize = 8;
-const TITLE_PAD_NARROW: usize = 4;
+pub(crate) const ITEM_HEIGHT: usize = 26;
+const SEPARATOR_HEIGHT: usize = 8;
+const ITEM_PAD: usize = 12;
+const TITLE_PAD_WIDE: usize = 10;
+const TITLE_PAD_NARROW: usize = 5;
 const DROPDOWN_MIN_W: usize = 120;
 const FAVOURITE_CHARS: usize = 42;
 const DISABLED_TEXT: u32 = 0x8a8a8a;
@@ -198,7 +198,7 @@ pub(crate) fn menus(favourites: &[Favourite]) -> Vec<Menu> {
 fn title_pad(menus: &[Menu], width: usize) -> usize {
     let text: usize = menus
         .iter()
-        .map(|menu| text_width(menu.title, 1))
+        .map(|menu| text::width_semibold(text::SIZE_MENU, menu.title))
         .sum::<usize>();
     if text + menus.len() * TITLE_PAD_WIDE * 2 <= width {
         TITLE_PAD_WIDE
@@ -214,7 +214,7 @@ pub(crate) fn title_rects(menus: &[Menu], width: usize) -> Vec<Rect> {
     menus
         .iter()
         .map(|menu| {
-            let w = text_width(menu.title, 1) + pad * 2;
+            let w = text::width_semibold(text::SIZE_MENU, menu.title) + pad * 2;
             let visible = w.min(width.saturating_sub(x));
             let rect = Rect::new(x, 0, visible, MENU_H);
             x = (x + w).min(width);
@@ -239,7 +239,7 @@ pub(crate) fn dropdown_width(menus: &[Menu], index: usize) -> usize {
     menu.items
         .iter()
         .filter(|item| item.disabled || item.action.is_some())
-        .map(|item| text_width(&item.label, 1) + ITEM_PAD * 2)
+        .map(|item| text::width(text::SIZE_PANEL, &item.label) + ITEM_PAD * 2)
         .max()
         .unwrap_or(0)
         .max(DROPDOWN_MIN_W)
@@ -434,10 +434,17 @@ pub(crate) fn draw_bar(
         } else if hovered {
             canvas.fill(rect.x, rect.y, rect.w, rect.h - 1, HOVER);
         }
-        let tw = text_width(menu.title, 1);
+        let tw = text::width_semibold(text::SIZE_MENU, menu.title);
         let tx = rect.x + rect.w.saturating_sub(tw) / 2;
-        let ty = (MENU_H - 7) / 2;
-        canvas.text(tx, ty, menu.title, 1, if active { WHITE } else { TEXT });
+        let ty = text::center_y(0, MENU_H - 1, text::SIZE_MENU);
+        text::draw_semibold(
+            canvas,
+            tx,
+            ty,
+            text::SIZE_MENU,
+            if active { WHITE } else { TEXT },
+            menu.title,
+        );
     }
 }
 
@@ -472,7 +479,7 @@ pub(crate) fn draw_dropdown(
         if hovered {
             canvas.fill(rect.x + 1, rect.y, rect.w.saturating_sub(2), rect.h, ACCENT);
         }
-        let ty = rect.y + (ITEM_HEIGHT - 7) / 2;
+        let ty = text::center_y(rect.y, ITEM_HEIGHT, text::SIZE_PANEL);
         let color = if hovered {
             WHITE
         } else if item.disabled {
@@ -480,7 +487,15 @@ pub(crate) fn draw_dropdown(
         } else {
             TEXT
         };
-        canvas.text(rect.x + ITEM_PAD, ty, &item.label, 1, color);
+        text::draw_clipped(
+            canvas,
+            rect.x + ITEM_PAD,
+            ty,
+            text::SIZE_PANEL,
+            color,
+            &item.label,
+            rect.w.saturating_sub(ITEM_PAD * 2),
+        );
     }
 }
 
@@ -800,7 +815,7 @@ mod tests {
             assert!(pair[0].right() <= pair[1].x);
             assert!(!pair[0].contains(pair[1].x as f64 + 1.0, 1.0));
         }
-        assert!(text_width("File", 1) > 0);
+        assert!(text::width(text::SIZE_MENU, "File") > 0);
     }
 
     #[test]

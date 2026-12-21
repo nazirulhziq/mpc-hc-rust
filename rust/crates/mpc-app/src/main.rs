@@ -19,12 +19,13 @@ mod chrome;
 mod controls;
 mod diagnostics;
 mod favourites;
-mod font;
+mod icons;
 mod idle;
 mod menu;
 mod osd;
 mod panel;
 mod playlist;
+mod text;
 
 use std::cell::RefCell;
 use std::num::NonZeroU32;
@@ -52,10 +53,10 @@ mod sidecars;
 mod subtitle_render;
 
 use diagnostics::{report_error, write as diagnostic};
-use font::Canvas;
 use menu::Action;
 use osd::Osd;
 use playlist::{Direction, Playlist};
+use text::Canvas;
 
 const SEEK_STEP_MS: i64 = 5_000;
 const VOLUME_STEP: i32 = 5;

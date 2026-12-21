@@ -7,9 +7,10 @@
 use mpc_player::PlayState;
 
 use crate::favourites::Favourite;
-use crate::font::{fit_text, text_width, Canvas};
+use crate::icons::{self, Icon};
 use crate::menu::Action;
 use crate::panel::{PanelState, Settings};
+use crate::text::{self, Canvas};
 
 pub(crate) const MENU_BG: u32 = 0x1f1f1f;
 pub(crate) const TOOLBAR_BG: u32 = 0x2b2b2b;
@@ -24,20 +25,35 @@ pub(crate) const DROPDOWN_BORDER: u32 = 0x4a4a4a;
 pub(crate) const HOVER: u32 = 0x3a3a3a;
 pub(crate) const TRACK_BG: u32 = 0x4a4a4a;
 
-pub(crate) const MENU_H: usize = 24;
-pub(crate) const TOOLBAR_H: usize = 36;
-pub(crate) const STATUS_H: usize = 22;
+// ---------------------------------------------------------------------------
+// Chrome metrics. Bar heights and widget boxes live in this one block so the
+// typography (13 px toolbar, 12 px status) and layout changes stay in sync.
+// ---------------------------------------------------------------------------
+pub(crate) const MENU_H: usize = 30;
+pub(crate) const TOOLBAR_H: usize = 44;
+pub(crate) const STATUS_H: usize = 28;
 
 const BTN_W: usize = 28;
-const BTN_H: usize = 26;
+const BTN_H: usize = 30;
+const ICON_PX: usize = icons::ICON_PX;
 const BTN_GAP: usize = 4;
 const EDGE: usize = 4;
 const GAP: usize = 6;
 const THUMB_H: usize = 18;
 const SEEK_MIN: usize = 40;
-const VOL_W: usize = 60;
-const TIME_CHARS: usize = 13; // "00:00 / 00:00"
-const TIME_W: usize = TIME_CHARS * crate::font::GLYPH_WIDTH;
+const VOL_ICON_W: usize = 16;
+const VOL_ICON_GAP: usize = 4;
+const VOL_TRACK_W: usize = 52;
+const VOL_W: usize = VOL_ICON_W + VOL_ICON_GAP + VOL_TRACK_W;
+const TIME_LABEL: &str = "00:00 / 00:00";
+const TIME_LABEL_LONG: &str = "00:00:00 / 00:00:00";
+
+/// Width reserved for the elapsed / total time label, measured from the font
+/// so the seek bar and volume slider never overlap it.
+fn time_width() -> usize {
+    text::width(text::SIZE_TOOLBAR, TIME_LABEL)
+        .max(text::width(text::SIZE_TOOLBAR, TIME_LABEL_LONG))
+}
 
 /// Axis-aligned pixel rectangle.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -142,6 +158,8 @@ pub(crate) struct Layout {
     pub time: Option<Rect>,
     pub volume: Option<Track>,
     pub volume_row: Option<Rect>,
+    /// Speaker / mute icon at the start of the volume slider.
+    pub volume_icon: Option<Rect>,
 }
 
 #[derive(Default)]
@@ -152,10 +170,7 @@ struct ToolbarParts {
     time: Option<Rect>,
     volume: Option<Track>,
     volume_row: Option<Rect>,
-}
-
-fn text_y(bar: Rect) -> usize {
-    bar.y + bar.h.saturating_sub(7) / 2
+    volume_icon: Option<Rect>,
 }
 
 fn track_y(bar: Rect) -> usize {
@@ -207,24 +222,27 @@ fn layout_toolbar(bar: Rect) -> ToolbarParts {
     let area_end = right.max(x);
     let remaining = area_end.saturating_sub(x);
     let track = |x0: usize, w: usize| Track::new(x0, track_y(bar), w, THUMB_H);
+    let time_w = time_width();
 
-    if remaining >= SEEK_MIN + GAP + TIME_W + GAP + VOL_W {
+    if remaining >= SEEK_MIN + GAP + time_w + GAP + VOL_W {
         let vol_x = area_end - VOL_W;
-        out.volume = Some(track(vol_x, VOL_W));
+        let icon_y = bar.y + bar.h.saturating_sub(ICON_PX) / 2;
+        out.volume_icon = Some(Rect::new(vol_x, icon_y, VOL_ICON_W, ICON_PX));
+        out.volume = Some(track(vol_x + VOL_ICON_W + VOL_ICON_GAP, VOL_TRACK_W));
         out.volume_row = Some(Rect::new(
             vol_x.saturating_sub(GAP),
             bar.y,
             VOL_W + GAP * 2,
             bar.h,
         ));
-        let time_x = vol_x - GAP - TIME_W;
-        out.time = Some(Rect::new(time_x, text_y(bar), TIME_W, 7));
+        let time_x = vol_x - GAP - time_w;
+        out.time = Some(Rect::new(time_x, bar.y, time_w, bar.h));
         let seek_end = time_x.saturating_sub(GAP);
         out.seek = Some(track(x + GAP, seek_end.saturating_sub(x + GAP)));
         out.seek_row = Some(Rect::new(x, bar.y, seek_end.saturating_sub(x), bar.h));
-    } else if remaining >= SEEK_MIN + GAP + TIME_W {
-        let time_x = area_end - TIME_W;
-        out.time = Some(Rect::new(time_x, text_y(bar), TIME_W, 7));
+    } else if remaining >= SEEK_MIN + GAP + time_w {
+        let time_x = area_end - time_w;
+        out.time = Some(Rect::new(time_x, bar.y, time_w, bar.h));
         let seek_end = time_x.saturating_sub(GAP);
         out.seek = Some(track(x + GAP, seek_end.saturating_sub(x + GAP)));
         out.seek_row = Some(Rect::new(x, bar.y, seek_end.saturating_sub(x), bar.h));
@@ -293,6 +311,7 @@ impl Layout {
             layout.time = parts.time;
             layout.volume = parts.volume;
             layout.volume_row = parts.volume_row;
+            layout.volume_icon = parts.volume_icon;
         }
         layout
     }
@@ -323,6 +342,9 @@ impl Layout {
             if let Some(fraction) = track.hit(x, y, row) {
                 return Some(ToolbarHit::Seek(fraction));
             }
+        }
+        if self.volume_icon.is_some_and(|rect| rect.contains(x, y)) {
+            return Some(ToolbarHit::Mute);
         }
         if let (Some(track), Some(row)) = (self.volume, self.volume_row) {
             if let Some(fraction) = track.hit(x, y, row) {
@@ -570,7 +592,7 @@ pub(crate) struct ChromeView<'a> {
     pub name: &'a str,
 }
 
-/// Draw a padded button/icon; highlights on hover.
+/// Draw a padded text button (panels); highlights on hover.
 pub(crate) fn draw_button(
     canvas: &mut Canvas<'_>,
     rect: Rect,
@@ -582,38 +604,67 @@ pub(crate) fn draw_button(
         return;
     }
     if hovered {
-        canvas.fill(rect.x, rect.y, rect.w, rect.h, HOVER);
+        icons::fill_rounded(canvas, rect.x, rect.y, rect.w, rect.h, 4.0, HOVER);
         canvas.fill(rect.x, rect.y, rect.w, 1, ACCENT);
     }
-    let scale = if rect.w >= text_width(label, 2) + 4 && rect.h >= 18 {
-        2
-    } else {
-        1
-    };
-    let tw = text_width(label, scale);
-    let th = 7 * scale;
+    let size = text::SIZE_PANEL;
+    let tw = text::width_semibold(size, label);
     let tx = rect.x + rect.w.saturating_sub(tw) / 2;
-    let ty = rect.y + rect.h.saturating_sub(th) / 2;
-    canvas.text(tx, ty, label, scale, color);
+    let ty = text::center_y(rect.y, rect.h, size);
+    text::draw_semibold(canvas, tx, ty, size, color, label);
 }
 
-fn draw_slider(canvas: &mut Canvas<'_>, track: Track, fraction: f64, color: u32, active: bool) {
+/// Icon colour for a toolbar button: brighter on hover, 45 % grey when the
+/// action is unavailable (e.g. transport controls with no media loaded).
+fn button_color(hovered: bool, enabled: bool) -> u32 {
+    if !enabled {
+        icons::DISABLED
+    } else if hovered {
+        WHITE
+    } else {
+        TEXT
+    }
+}
+
+fn draw_slider(
+    canvas: &mut Canvas<'_>,
+    track: Track,
+    fraction: f64,
+    color: u32,
+    active: bool,
+    enabled: bool,
+) {
     if track.w == 0 {
         return;
     }
+    const BAR_H: usize = 5;
+    const THUMB_R: usize = 6;
     let mid = track.y + track.h / 2;
-    let bar_y = mid.saturating_sub(2);
-    canvas.fill(track.x, bar_y, track.w, 4, TRACK_BG);
+    let bar_y = mid.saturating_sub(BAR_H / 2);
+    let radius = BAR_H as f32 / 2.0;
+    icons::fill_rounded(canvas, track.x, bar_y, track.w, BAR_H, radius, TRACK_BG);
     let cx = track.x_at(fraction);
-    let filled = cx - track.x;
-    canvas.fill(track.x, bar_y, filled, 4, color);
-    let thumb_w = 10usize.min(track.w.max(1));
-    let tx = cx.saturating_sub(thumb_w / 2).clamp(
-        track.x,
-        (track.x + track.w).saturating_sub(thumb_w).max(track.x),
-    );
-    let ty = mid.saturating_sub(7).min(track.y + THUMB_H - 14);
-    canvas.fill(tx, ty, thumb_w, 14, if active { WHITE } else { color });
+    let filled = cx.saturating_sub(track.x);
+    if enabled && filled > 0 {
+        icons::fill_rounded(
+            canvas,
+            track.x,
+            bar_y,
+            filled.min(track.w),
+            BAR_H,
+            radius,
+            color,
+        );
+    }
+    let radius = if active { THUMB_R + 1 } else { THUMB_R };
+    let thumb = if !enabled {
+        icons::DISABLED
+    } else if active {
+        WHITE
+    } else {
+        color
+    };
+    icons::fill_disc(canvas, cx, mid, radius, thumb);
 }
 
 fn draw_toolbar(canvas: &mut Canvas<'_>, view: &ChromeView<'_>, bar: Rect) {
@@ -625,18 +676,57 @@ fn draw_toolbar(canvas: &mut Canvas<'_>, view: &ChromeView<'_>, bar: Rect) {
     let b = view.layout.buttons;
     let cursor = view.state.cursor;
     let hovered = |r: Rect| cursor.is_some_and(|(x, y)| r.contains(x, y));
-    draw_button(canvas, b.open, "O", hovered(b.open), TEXT);
-    draw_button(canvas, b.play, "▶", hovered(b.play), TEXT);
-    draw_button(canvas, b.pause, "⏸", hovered(b.pause), TEXT);
-    draw_button(canvas, b.stop, "⏹", hovered(b.stop), TEXT);
-    draw_button(canvas, b.prev, "|<", hovered(b.prev), TEXT);
-    draw_button(canvas, b.rewind, "<<", hovered(b.rewind), TEXT);
-    draw_button(canvas, b.fast_forward, ">>", hovered(b.fast_forward), TEXT);
-    draw_button(canvas, b.next, ">|", hovered(b.next), TEXT);
-    draw_button(canvas, b.step_frame, "▶|", hovered(b.step_frame), TEXT);
-    let mute_color = if view.muted { ACCENT } else { TEXT };
-    draw_button(canvas, b.mute, "M", hovered(b.mute), mute_color);
-    draw_button(canvas, b.fullscreen, "▭", hovered(b.fullscreen), TEXT);
+    // Transport buttons need media; open / volume / fullscreen always work.
+    let transport = view.play_state != PlayState::Empty;
+    let draw = |canvas: &mut Canvas<'_>, icon: Icon, rect: Rect, enabled: bool, color: u32| {
+        if rect.w == 0 || rect.h == 0 {
+            return;
+        }
+        if hovered(rect) && enabled {
+            icons::fill_rounded(canvas, rect.x, rect.y, rect.w, rect.h, 5.0, HOVER);
+            canvas.fill(rect.x + 4, rect.y, rect.w.saturating_sub(8), 1, ACCENT);
+        }
+        icons::draw_centered(canvas, icon, rect, ICON_PX, color);
+    };
+    draw(
+        canvas,
+        Icon::OpenFolder,
+        b.open,
+        true,
+        button_color(hovered(b.open), true),
+    );
+    for (icon, rect) in [
+        (Icon::Play, b.play),
+        (Icon::Pause, b.pause),
+        (Icon::Stop, b.stop),
+        (Icon::Prev, b.prev),
+        (Icon::Rewind, b.rewind),
+        (Icon::FastForward, b.fast_forward),
+        (Icon::Next, b.next),
+        (Icon::StepFrame, b.step_frame),
+    ] {
+        draw(
+            canvas,
+            icon,
+            rect,
+            transport,
+            button_color(hovered(rect), transport),
+        );
+    }
+    let mute_icon = if view.muted { Icon::Mute } else { Icon::Volume };
+    let mute_color = if view.muted {
+        ACCENT
+    } else {
+        button_color(hovered(b.mute), true)
+    };
+    draw(canvas, mute_icon, b.mute, true, mute_color);
+    draw(
+        canvas,
+        Icon::Fullscreen,
+        b.fullscreen,
+        true,
+        button_color(hovered(b.fullscreen), true),
+    );
 
     if let Some(track) = view.layout.seek {
         let fraction = view.state.seek_target().unwrap_or_else(|| {
@@ -644,11 +734,22 @@ fn draw_toolbar(canvas: &mut Canvas<'_>, view: &ChromeView<'_>, bar: Rect) {
                 .map_or(0.0, |d| ms_to_fraction(view.position_ms, d))
         });
         let dragging = view.state.dragging_seek();
-        draw_slider(canvas, track, fraction, ACCENT, dragging);
+        draw_slider(canvas, track, fraction, ACCENT, dragging, transport);
     }
     if let Some(time) = view.layout.time {
+        let size = text::SIZE_TOOLBAR;
         let label = time_label(view.position_ms, view.duration_ms);
-        canvas.text(time.x, time.y, &fit_text(&label, time.w, 1), 1, TEXT);
+        let label = text::fit(&label, time.w, size);
+        let ty = text::center_y(time.y, time.h, size);
+        text::draw_clipped(
+            canvas,
+            time.x,
+            ty,
+            size,
+            if transport { TEXT } else { icons::DISABLED },
+            &label,
+            time.w,
+        );
     }
     if let Some(track) = view.layout.volume {
         let fraction = if view.muted {
@@ -656,7 +757,12 @@ fn draw_toolbar(canvas: &mut Canvas<'_>, view: &ChromeView<'_>, bar: Rect) {
         } else {
             f64::from(view.volume.clamp(0, 100)) / 100.0
         };
-        draw_slider(canvas, track, fraction, ACCENT, false);
+        draw_slider(canvas, track, fraction, ACCENT, false, true);
+    }
+    if let Some(icon) = view.layout.volume_icon {
+        let icon_kind = if view.muted { Icon::Mute } else { Icon::Volume };
+        let color = if view.muted { ACCENT } else { TEXT };
+        icons::draw_centered(canvas, icon_kind, icon, ICON_PX.min(icon.h), color);
     }
 }
 
@@ -673,14 +779,11 @@ fn draw_status(canvas: &mut Canvas<'_>, view: &ChromeView<'_>, bar: Rect) {
         view.video_size,
         view.name,
     );
-    let label = fit_text(&text, bar.w.saturating_sub(16), 1);
-    canvas.text(
-        bar.x + 8,
-        bar.y + bar.h.saturating_sub(7) / 2,
-        &label,
-        1,
-        TEXT,
-    );
+    let size = text::SIZE_STATUS;
+    let inner = bar.w.saturating_sub(16);
+    let label = text::fit(&text, inner, size);
+    let ty = text::center_y(bar.y, bar.h, size);
+    text::draw_clipped(canvas, bar.x + 8, ty, size, TEXT, &label, inner);
 }
 
 /// Draw the whole chrome (menu bar, toolbar, status bar, open dropdown and
@@ -727,6 +830,7 @@ mod tests {
             layout.seek_row,
             layout.time,
             layout.volume_row,
+            layout.volume_icon,
         ]
         .into_iter()
         .flatten()
@@ -753,24 +857,24 @@ mod tests {
     #[test]
     fn windowed_layout_at_common_sizes() {
         let l = Layout::compute(1280, 720, false, true);
-        assert_eq!(l.menu, Some(Rect::new(0, 0, 1280, 24)));
-        assert_eq!(l.toolbar, Some(Rect::new(0, 24, 1280, 36)));
-        assert_eq!(l.status, Some(Rect::new(0, 698, 1280, 22)));
-        assert_eq!(l.video, Rect::new(0, 60, 1280, 638));
+        assert_eq!(l.menu, Some(Rect::new(0, 0, 1280, 30)));
+        assert_eq!(l.toolbar, Some(Rect::new(0, 30, 1280, 44)));
+        assert_eq!(l.status, Some(Rect::new(0, 692, 1280, 28)));
+        assert_eq!(l.video, Rect::new(0, 74, 1280, 618));
         assert!(l.seek.is_some() && l.time.is_some() && l.volume.is_some());
         assert_layout_sane(1280, 720, &l);
 
         let l = Layout::compute(640, 360, false, true);
-        assert_eq!(l.video, Rect::new(0, 60, 640, 278));
-        assert_eq!(l.status, Some(Rect::new(0, 338, 640, 22)));
+        assert_eq!(l.video, Rect::new(0, 74, 640, 258));
+        assert_eq!(l.status, Some(Rect::new(0, 332, 640, 28)));
         assert!(l.seek.is_some() && l.time.is_some() && l.volume.is_some());
         assert_layout_sane(640, 360, &l);
 
         let l = Layout::compute(320, 200, false, true);
-        assert_eq!(l.menu, Some(Rect::new(0, 0, 320, 24)));
-        assert_eq!(l.toolbar, Some(Rect::new(0, 24, 320, 36)));
-        assert_eq!(l.status, Some(Rect::new(0, 178, 320, 22)));
-        assert_eq!(l.video, Rect::new(0, 60, 320, 118));
+        assert_eq!(l.menu, Some(Rect::new(0, 0, 320, 30)));
+        assert_eq!(l.toolbar, Some(Rect::new(0, 30, 320, 44)));
+        assert_eq!(l.status, Some(Rect::new(0, 172, 320, 28)));
+        assert_eq!(l.video, Rect::new(0, 74, 320, 98));
         // At 320 px the ten transport buttons fill the row; time/volume/seek
         // drop out rather than overflowing, and all buttons stay hittable.
         assert!(l.seek.is_none());
@@ -822,9 +926,9 @@ mod tests {
 
         let shown = Layout::compute(1920, 1080, true, true);
         assert_eq!(shown.video, Rect::new(0, 0, 1920, 1080));
-        assert_eq!(shown.menu, Some(Rect::new(0, 0, 1920, 24)));
-        assert_eq!(shown.toolbar, Some(Rect::new(0, 24, 1920, 36)));
-        assert_eq!(shown.status, Some(Rect::new(0, 1058, 1920, 22)));
+        assert_eq!(shown.menu, Some(Rect::new(0, 0, 1920, 30)));
+        assert_eq!(shown.toolbar, Some(Rect::new(0, 30, 1920, 44)));
+        assert_eq!(shown.status, Some(Rect::new(0, 1052, 1920, 28)));
         assert_layout_sane(1920, 1080, &shown);
     }
 
@@ -1108,6 +1212,121 @@ mod tests {
         let mut canvas = Canvas::new(&mut pixels, 64, 40);
         draw(&mut canvas, &view);
         assert!(pixels.iter().all(|p| *p == 0));
+    }
+
+    #[test]
+    fn volume_speaker_icon_click_toggles_mute() {
+        let l = Layout::compute(1280, 720, false, true);
+        let icon = l.volume_icon.expect("volume icon in wide toolbar");
+        assert_eq!(icon.w, VOL_ICON_W);
+        assert!(
+            icon.right() <= l.volume.unwrap().x,
+            "speaker icon must sit before the slider"
+        );
+        assert_eq!(
+            l.toolbar_hit(icon.x as f64 + 8.0, icon.y as f64 + 8.0),
+            Some(ToolbarHit::Mute)
+        );
+        assert_eq!(ToolbarHit::Mute.action(), Some(Action::ToggleMute));
+    }
+
+    fn render_chrome(
+        state: PlayState,
+        position_ms: i64,
+        cursor: Option<(f64, f64)>,
+    ) -> (Vec<u32>, Layout) {
+        let (w, h) = (896, 504);
+        let mut pixels = vec![0u32; w * h];
+        let layout = Layout::compute(w, h, false, true);
+        let chrome = Chrome {
+            cursor,
+            ..Chrome::default()
+        };
+        let view = ChromeView {
+            layout: &layout,
+            state: &chrome,
+            favourites: &[],
+            play_state: state,
+            position_ms,
+            duration_ms: Some(2_000),
+            volume: 100,
+            muted: false,
+            rate: 1.0,
+            video_size: Some((320, 180)),
+            name: "clip.mp4",
+        };
+        let mut canvas = Canvas::new(&mut pixels, w, h);
+        draw(&mut canvas, &view);
+        (pixels, layout)
+    }
+
+    fn max_luma(pixels: &[u32], width: usize, rect: Rect) -> u32 {
+        let mut best = 0u32;
+        for y in rect.y..rect.bottom().min(pixels.len() / width) {
+            for x in rect.x..rect.right().min(width) {
+                let p = pixels[y * width + x];
+                best = best.max(((p >> 16) & 0xff).max((p >> 8) & 0xff).max(p & 0xff));
+            }
+        }
+        best
+    }
+
+    fn has_color(pixels: &[u32], width: usize, rect: Rect, color: u32) -> bool {
+        (rect.y..rect.bottom().min(pixels.len() / width))
+            .any(|y| (rect.x..rect.right().min(width)).any(|x| pixels[y * width + x] == color))
+    }
+
+    #[test]
+    fn vector_icons_hover_state_and_disabled_grey() {
+        let width = 896;
+        let (playing, layout) = render_chrome(PlayState::Playing, 1_000, None);
+        let (empty, _) = render_chrome(PlayState::Empty, 0, None);
+        let hovered_cursor = (
+            layout.buttons.play.x as f64 + 14.0,
+            layout.buttons.play.y as f64 + 14.0,
+        );
+        let (hovered, _) = render_chrome(PlayState::Playing, 1_000, Some(hovered_cursor));
+
+        // Enabled transport icon draws bright pixels; hover makes it white.
+        assert!(max_luma(&playing, width, layout.buttons.play) >= 0xd0);
+        assert_eq!(max_luma(&hovered, width, layout.buttons.play), 0xff);
+        // With no media the transport icons are 45 % grey, hover does not
+        // brighten them, and open-folder stays bright.
+        assert!(max_luma(&empty, width, layout.buttons.play) <= 0x80);
+        assert!(max_luma(&empty, width, layout.buttons.stop) <= 0x80);
+        assert!(max_luma(&empty, width, layout.buttons.open) >= 0xd0);
+        assert!(max_luma(&empty, width, layout.buttons.fullscreen) >= 0xd0);
+    }
+
+    #[test]
+    fn sliders_time_and_status_paint_with_the_new_font() {
+        let width = 896;
+        let (playing, layout) = render_chrome(PlayState::Playing, 1_000, None);
+        let seek = layout.seek.unwrap();
+        let seek_band = Rect::new(seek.x, seek.y, seek.w, seek.h);
+        assert!(
+            has_color(&playing, width, seek_band, ACCENT),
+            "seek bar must show the accent fill at 50 %"
+        );
+        let volume = layout.volume.unwrap();
+        let volume_band = Rect::new(volume.x, volume.y, volume.w, volume.h);
+        assert!(
+            has_color(&playing, width, volume_band, ACCENT),
+            "volume slider must show the accent fill at 100 %"
+        );
+        // Time label and status text render legible pixels inside their bars.
+        let time = layout.time.unwrap();
+        assert!(
+            max_luma(&playing, width, time) >= 0xd0,
+            "time label missing"
+        );
+        assert!(max_luma(&playing, width, layout.status.unwrap()) >= 0xd0);
+        assert!(max_luma(&playing, width, layout.menu.unwrap()) >= 0xd0);
+
+        // Empty state: seek bar is dimmed (no accent), volume stays usable.
+        let (empty, _) = render_chrome(PlayState::Empty, 0, None);
+        assert!(!has_color(&empty, width, seek_band, ACCENT));
+        assert!(has_color(&empty, width, volume_band, ACCENT));
     }
 
     #[test]
