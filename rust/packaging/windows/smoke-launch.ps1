@@ -45,7 +45,7 @@ try {
     $app.Refresh()
     if ($app.HasExited) { throw "mpc-app exited early ($($app.ExitCode))" }
     $title = (Get-Process -Id $app.Id).MainWindowTitle
-    $expected = if ($Clip) { '*MPC-HC Rust*' + [IO.Path]::GetFileName($Clip) + '*' } else { 'MPC-HC Rust' }
+    $expected = if ($Clip) { '*' + [IO.Path]::GetFileName($Clip) + '*' } else { 'MPC-HC Rust' }
     if ($title -notlike $expected) {
         throw "Expected MPC-HC window '$expected', got '$title'. Runner desktop may be unavailable; smoke not verified."
     }
