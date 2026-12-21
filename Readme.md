@@ -35,7 +35,7 @@ Linux install and runtime dependencies: see [ZORIN.md](ZORIN.md).
   on the bar; hovering the volume slider does not.
 - Transport row underneath: `play · pause · stop · |◀ prev · ◀◀ slower · ▶▶ faster · ▶| next · step`,
   then the volume icon + slider and fullscreen on the right. The double-arrow buttons step the
-  playback speed down/up (0.25x … 5x ladder, audio resampled to match, badge `Speed 1.50x`
+  playback speed down/up (0.25x · 0.5x · 0.75x · 1x · 1.25x · 1.5x · 2x · 3x · 4x ladder, audio resampled to match, badge `Speed 1.50x`
   in the video corner; jumps of 5/10/30 s live in `Navigate`). No open-folder button in the
   toolbar — use `File → Open` or **O**.
 - The active transport state is highlighted (pause glows while playing, play glows while
