@@ -1,5 +1,10 @@
 //! Old MPC-HC window chrome: layout, hit boxes and drawing for the menu bar,
-//! toolbar (transport buttons, seek bar, volume, fullscreen) and status bar.
+//! toolbar (transport buttons, volume, fullscreen), bottom seek strip and
+//! status bar.
+//!
+//! Windowed stack (top to bottom): menu bar, toolbar, video, seek strip,
+//! status bar. Classic MPC-HC keeps the progress bar at the bottom, right
+//! above the status bar.
 //!
 //! Everything here is pure geometry/state so it can be unit-tested without a
 //! window; `main.rs` maps the resolved hits onto player actions.
@@ -23,9 +28,11 @@ pub(crate) const BORDER: u32 = 0x3c3c3c;
 pub(crate) const DROPDOWN_BORDER: u32 = 0x4a4a4a;
 pub(crate) const HOVER: u32 = 0x3a3a3a;
 pub(crate) const TRACK_BG: u32 = 0x4a4a4a;
+pub(crate) const TRACK_HOVER: u32 = 0x5e5e5e;
 
 pub(crate) const MENU_H: usize = 24;
 pub(crate) const TOOLBAR_H: usize = 36;
+pub(crate) const SEEK_STRIP_H: usize = 28;
 pub(crate) const STATUS_H: usize = 22;
 
 const BTN_W: usize = 28;
@@ -36,8 +43,9 @@ const GAP: usize = 6;
 const THUMB_H: usize = 18;
 const SEEK_MIN: usize = 40;
 const VOL_W: usize = 60;
-const TIME_CHARS: usize = 13; // "00:00 / 00:00"
-const TIME_W: usize = TIME_CHARS * crate::font::GLYPH_WIDTH;
+const STRIP_INSET: usize = 12;
+// Space reserved for "00:00 / 00:00:00" (16 glyphs = 96 px) plus slack.
+const TIME_W: usize = 108;
 
 /// Axis-aligned pixel rectangle.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -112,7 +120,8 @@ impl Track {
 ///
 /// Transport order follows the classic toolbar: Open, then Play, Pause, Stop,
 /// |< (previous), << (rewind 10 s), >> (fast-forward 10 s), >| (next),
-/// step frame forward, then the seek bar, volume and mute.
+/// step frame forward, then (spacer) volume, mute, fullscreen. The seek bar
+/// lives in the bottom strip, not the toolbar.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) struct Buttons {
     pub open: Rect,
@@ -133,10 +142,13 @@ pub(crate) struct Buttons {
 pub(crate) struct Layout {
     pub menu: Option<Rect>,
     pub toolbar: Option<Rect>,
+    /// Bottom seek/progress strip, directly above the status bar.
+    pub seek_strip: Option<Rect>,
     pub status: Option<Rect>,
     /// Area left for the video (windowed) or the whole window (fullscreen).
     pub video: Rect,
     pub buttons: Buttons,
+    /// Seek track/row/time inside the bottom seek strip.
     pub seek: Option<Track>,
     pub seek_row: Option<Rect>,
     pub time: Option<Rect>,
@@ -147,11 +159,15 @@ pub(crate) struct Layout {
 #[derive(Default)]
 struct ToolbarParts {
     buttons: Buttons,
+    volume: Option<Track>,
+    volume_row: Option<Rect>,
+}
+
+#[derive(Default)]
+struct StripParts {
     seek: Option<Track>,
     seek_row: Option<Rect>,
     time: Option<Rect>,
-    volume: Option<Track>,
-    volume_row: Option<Rect>,
 }
 
 fn text_y(bar: Rect) -> usize {
@@ -204,37 +220,56 @@ fn layout_toolbar(bar: Rect) -> ToolbarParts {
     if let Some(rect) = take_right(&mut right, x, by) {
         out.buttons.mute = rect;
     }
+    // Spacer: whatever is left between the transport buttons and mute holds
+    // the volume slider (the point of the classic layout's spacer).
     let area_end = right.max(x);
     let remaining = area_end.saturating_sub(x);
-    let track = |x0: usize, w: usize| Track::new(x0, track_y(bar), w, THUMB_H);
-
-    if remaining >= SEEK_MIN + GAP + TIME_W + GAP + VOL_W {
+    if remaining >= VOL_W + GAP {
         let vol_x = area_end - VOL_W;
-        out.volume = Some(track(vol_x, VOL_W));
+        out.volume = Some(Track::new(vol_x, track_y(bar), VOL_W, THUMB_H));
         out.volume_row = Some(Rect::new(
             vol_x.saturating_sub(GAP),
             bar.y,
             VOL_W + GAP * 2,
             bar.h,
         ));
-        let time_x = vol_x - GAP - TIME_W;
-        out.time = Some(Rect::new(time_x, text_y(bar), TIME_W, 7));
-        let seek_end = time_x.saturating_sub(GAP);
-        out.seek = Some(track(x + GAP, seek_end.saturating_sub(x + GAP)));
-        out.seek_row = Some(Rect::new(x, bar.y, seek_end.saturating_sub(x), bar.h));
-    } else if remaining >= SEEK_MIN + GAP + TIME_W {
-        let time_x = area_end - TIME_W;
-        out.time = Some(Rect::new(time_x, text_y(bar), TIME_W, 7));
-        let seek_end = time_x.saturating_sub(GAP);
-        out.seek = Some(track(x + GAP, seek_end.saturating_sub(x + GAP)));
-        out.seek_row = Some(Rect::new(x, bar.y, seek_end.saturating_sub(x), bar.h));
-    } else if remaining >= SEEK_MIN {
-        let seek_x = x + GAP;
-        let w = area_end.saturating_sub(seek_x + GAP);
-        out.seek = Some(track(seek_x, w));
-        out.seek_row = Some(Rect::new(x, bar.y, area_end.saturating_sub(x), bar.h));
     }
     out
+}
+
+fn layout_strip(bar: Rect) -> StripParts {
+    let mut out = StripParts::default();
+    if bar.w == 0 || bar.h < 12 {
+        return out;
+    }
+    let track_x = bar.x + STRIP_INSET;
+    let with_time = bar.w >= STRIP_INSET + SEEK_MIN + GAP + TIME_W + STRIP_INSET;
+    let track_end = if with_time {
+        let time_x = bar.right() - STRIP_INSET - TIME_W;
+        out.time = Some(Rect::new(time_x, text_y(bar), TIME_W, 7));
+        time_x.saturating_sub(GAP)
+    } else {
+        bar.right().saturating_sub(STRIP_INSET)
+    };
+    if track_end > track_x && track_end - track_x >= SEEK_MIN {
+        out.seek = Some(Track::new(
+            track_x,
+            track_y(bar),
+            track_end - track_x,
+            THUMB_H,
+        ));
+        // The whole strip is the hover/drag row; x slop lives in Track::hit.
+        out.seek_row = Some(bar);
+    } else {
+        out.time = None;
+    }
+    out
+}
+
+/// Height needed below the top bars before the bottom chrome (seek strip +
+/// status) is worth showing: both bars plus a usable video strip.
+fn bottom_chrome_fits(height: usize, used: usize) -> bool {
+    height >= used + SEEK_STRIP_H + STATUS_H + 64
 }
 
 impl Layout {
@@ -252,6 +287,7 @@ impl Layout {
         }
         let menu;
         let toolbar;
+        let seek_strip;
         let status;
         let video;
         if fullscreen {
@@ -266,21 +302,24 @@ impl Layout {
             let top = menu.map_or(0, |r| r.bottom());
             toolbar = (height >= top + 72).then(|| Rect::new(0, top, width, TOOLBAR_H));
             let used = top + toolbar.map_or(0, |r| r.h);
-            status = (height >= used + STATUS_H + 64)
+            status = bottom_chrome_fits(height, used)
                 .then(|| Rect::new(0, height - STATUS_H, width, STATUS_H));
+            seek_strip = status.map(|s| Rect::new(0, s.y - SEEK_STRIP_H, width, SEEK_STRIP_H));
         } else {
             menu = (height >= 110).then(|| Rect::new(0, 0, width, MENU_H));
             let top = menu.map_or(0, |r| r.bottom());
             toolbar = (height >= top + 48).then(|| Rect::new(0, top, width, TOOLBAR_H));
             let used = top + toolbar.map_or(0, |r| r.h);
-            status = (height >= used + STATUS_H + 64)
+            status = bottom_chrome_fits(height, used)
                 .then(|| Rect::new(0, height - STATUS_H, width, STATUS_H));
-            let bottom = status.map_or(height, |r| r.y);
+            seek_strip = status.map(|s| Rect::new(0, s.y - SEEK_STRIP_H, width, SEEK_STRIP_H));
+            let bottom = seek_strip.or(status).map_or(height, |r| r.y);
             video = Rect::new(0, used, width, bottom.saturating_sub(used));
         }
         let mut layout = Self {
             menu,
             toolbar,
+            seek_strip,
             status,
             video,
             ..Self::default()
@@ -288,45 +327,47 @@ impl Layout {
         if let Some(bar) = toolbar {
             let parts = layout_toolbar(bar);
             layout.buttons = parts.buttons;
+            layout.volume = parts.volume;
+            layout.volume_row = parts.volume_row;
+        }
+        if let Some(bar) = seek_strip {
+            let parts = layout_strip(bar);
             layout.seek = parts.seek;
             layout.seek_row = parts.seek_row;
             layout.time = parts.time;
-            layout.volume = parts.volume;
-            layout.volume_row = parts.volume_row;
         }
         layout
     }
 
     pub(crate) fn toolbar_hit(&self, x: f64, y: f64) -> Option<ToolbarHit> {
-        let bar = self.toolbar?;
-        if !bar.contains(x, y) {
-            return None;
+        if self.toolbar.is_some_and(|bar| bar.contains(x, y)) {
+            let b = &self.buttons;
+            let buttons = [
+                (b.open, ToolbarHit::Open),
+                (b.play, ToolbarHit::Play),
+                (b.pause, ToolbarHit::Pause),
+                (b.stop, ToolbarHit::Stop),
+                (b.prev, ToolbarHit::Prev),
+                (b.rewind, ToolbarHit::Rewind),
+                (b.fast_forward, ToolbarHit::FastForward),
+                (b.next, ToolbarHit::Next),
+                (b.step_frame, ToolbarHit::StepFrame),
+                (b.mute, ToolbarHit::Mute),
+                (b.fullscreen, ToolbarHit::Fullscreen),
+            ];
+            if let Some((_, hit)) = buttons.iter().find(|(rect, _)| rect.contains(x, y)) {
+                return Some(*hit);
+            }
+            if let (Some(track), Some(row)) = (self.volume, self.volume_row) {
+                if let Some(fraction) = track.hit(x, y, row) {
+                    return Some(ToolbarHit::Volume((fraction * 100.0).round() as i32));
+                }
+            }
         }
-        let b = &self.buttons;
-        let buttons = [
-            (b.open, ToolbarHit::Open),
-            (b.play, ToolbarHit::Play),
-            (b.pause, ToolbarHit::Pause),
-            (b.stop, ToolbarHit::Stop),
-            (b.prev, ToolbarHit::Prev),
-            (b.rewind, ToolbarHit::Rewind),
-            (b.fast_forward, ToolbarHit::FastForward),
-            (b.next, ToolbarHit::Next),
-            (b.step_frame, ToolbarHit::StepFrame),
-            (b.mute, ToolbarHit::Mute),
-            (b.fullscreen, ToolbarHit::Fullscreen),
-        ];
-        if let Some((_, hit)) = buttons.iter().find(|(rect, _)| rect.contains(x, y)) {
-            return Some(*hit);
-        }
+        // Bottom seek strip: drag anywhere on its row scrubs.
         if let (Some(track), Some(row)) = (self.seek, self.seek_row) {
             if let Some(fraction) = track.hit(x, y, row) {
                 return Some(ToolbarHit::Seek(fraction));
-            }
-        }
-        if let (Some(track), Some(row)) = (self.volume, self.volume_row) {
-            if let Some(fraction) = track.hit(x, y, row) {
-                return Some(ToolbarHit::Volume((fraction * 100.0).round() as i32));
             }
         }
         None
@@ -638,18 +679,6 @@ fn draw_toolbar(canvas: &mut Canvas<'_>, view: &ChromeView<'_>, bar: Rect) {
     draw_button(canvas, b.mute, "M", hovered(b.mute), mute_color);
     draw_button(canvas, b.fullscreen, "▭", hovered(b.fullscreen), TEXT);
 
-    if let Some(track) = view.layout.seek {
-        let fraction = view.state.seek_target().unwrap_or_else(|| {
-            view.duration_ms
-                .map_or(0.0, |d| ms_to_fraction(view.position_ms, d))
-        });
-        let dragging = view.state.dragging_seek();
-        draw_slider(canvas, track, fraction, ACCENT, dragging);
-    }
-    if let Some(time) = view.layout.time {
-        let label = time_label(view.position_ms, view.duration_ms);
-        canvas.text(time.x, time.y, &fit_text(&label, time.w, 1), 1, TEXT);
-    }
     if let Some(track) = view.layout.volume {
         let fraction = if view.muted {
             0.0
@@ -657,6 +686,79 @@ fn draw_toolbar(canvas: &mut Canvas<'_>, view: &ChromeView<'_>, bar: Rect) {
             f64::from(view.volume.clamp(0, 100)) / 100.0
         };
         draw_slider(canvas, track, fraction, ACCENT, false);
+    }
+}
+
+/// Rounded thumb: `w` x `h` with the four corner pixels cut away.
+fn draw_thumb(canvas: &mut Canvas<'_>, x: usize, y: usize, w: usize, h: usize, color: u32) {
+    if w < 3 || h < 3 {
+        canvas.fill(x, y, w, h, color);
+        return;
+    }
+    canvas.fill(x + 1, y, w - 2, h, color);
+    canvas.fill(x, y + 1, w, h - 2, color);
+}
+
+fn draw_seek_slider(
+    canvas: &mut Canvas<'_>,
+    track: Track,
+    fraction: f64,
+    brighten: bool,
+    active: bool,
+) {
+    if track.w == 0 {
+        return;
+    }
+    let mid = track.y + track.h / 2;
+    let bar_y = mid.saturating_sub(2);
+    let bg = if brighten || active {
+        TRACK_HOVER
+    } else {
+        TRACK_BG
+    };
+    canvas.fill(track.x, bar_y, track.w, 4, bg);
+    let cx = track.x_at(fraction);
+    let filled = cx - track.x;
+    canvas.fill(track.x, bar_y, filled, 4, ACCENT);
+    let thumb_w = 12usize.min(track.w.max(1));
+    let tx = cx.saturating_sub(thumb_w / 2).clamp(
+        track.x,
+        (track.x + track.w).saturating_sub(thumb_w).max(track.x),
+    );
+    let ty = mid.saturating_sub(7).min(track.y + THUMB_H - 14);
+    draw_thumb(
+        canvas,
+        tx,
+        ty,
+        thumb_w,
+        14,
+        if active { WHITE } else { ACCENT },
+    );
+}
+
+/// Draw the bottom seek strip: track inset 12 px left, right-aligned time
+/// readout, rounded knob. Hovering the strip brightens the track.
+fn draw_seek_strip(canvas: &mut Canvas<'_>, view: &ChromeView<'_>, strip: Rect) {
+    canvas.fill(strip.x, strip.y, strip.w, strip.h, TOOLBAR_BG);
+    canvas.fill(strip.x, strip.y, strip.w, 1, BORDER);
+    if strip.h > 1 {
+        canvas.fill(strip.x, strip.bottom() - 1, strip.w, 1, BORDER);
+    }
+    let cursor = view.state.cursor;
+    let hovered = cursor.is_some_and(|(x, y)| strip.contains(x, y));
+    let dragging = view.state.dragging_seek();
+    if let Some(track) = view.layout.seek {
+        let fraction = view.state.seek_target().unwrap_or_else(|| {
+            view.duration_ms
+                .map_or(0.0, |d| ms_to_fraction(view.position_ms, d))
+        });
+        draw_seek_slider(canvas, track, fraction, hovered, dragging);
+    }
+    if let Some(time) = view.layout.time {
+        let label = time_label(view.position_ms, view.duration_ms);
+        let fitted = fit_text(&label, time.w, 1);
+        let tx = time.right().saturating_sub(text_width(&fitted, 1));
+        canvas.text(tx, time.y, &fitted, 1, TEXT);
     }
 }
 
@@ -683,8 +785,8 @@ fn draw_status(canvas: &mut Canvas<'_>, view: &ChromeView<'_>, bar: Rect) {
     );
 }
 
-/// Draw the whole chrome (menu bar, toolbar, status bar, open dropdown and
-/// panel) into `canvas` when `layout` has any chrome rects.
+/// Draw the whole chrome (menu bar, toolbar, seek strip, status bar, open
+/// dropdown and panel) into `canvas` when `layout` has any chrome rects.
 pub(crate) fn draw(canvas: &mut Canvas<'_>, view: &ChromeView<'_>) {
     let layout = view.layout;
     let cursor = view.state.cursor;
@@ -694,6 +796,9 @@ pub(crate) fn draw(canvas: &mut Canvas<'_>, view: &ChromeView<'_>) {
     }
     if let Some(bar) = layout.toolbar {
         draw_toolbar(canvas, view, bar);
+    }
+    if let Some(strip) = layout.seek_strip {
+        draw_seek_strip(canvas, view, strip);
     }
     if let Some(bar) = layout.status {
         draw_status(canvas, view, bar);
@@ -711,6 +816,7 @@ mod tests {
         for rect in [
             layout.menu,
             layout.toolbar,
+            layout.seek_strip,
             layout.status,
             Some(layout.video),
             layout.buttons.open.into(),
@@ -748,6 +854,15 @@ mod tests {
         if let Some(status) = layout.status {
             assert_eq!(status.bottom(), height);
         }
+        if let Some(strip) = layout.seek_strip {
+            assert_eq!(strip.h, SEEK_STRIP_H);
+            let status = layout.status.expect("seek strip without status bar");
+            assert_eq!(
+                strip.bottom(),
+                status.y,
+                "seek strip not directly above status"
+            );
+        }
     }
 
     #[test]
@@ -756,13 +871,15 @@ mod tests {
         assert_eq!(l.menu, Some(Rect::new(0, 0, 1280, 24)));
         assert_eq!(l.toolbar, Some(Rect::new(0, 24, 1280, 36)));
         assert_eq!(l.status, Some(Rect::new(0, 698, 1280, 22)));
-        assert_eq!(l.video, Rect::new(0, 60, 1280, 638));
+        assert_eq!(l.seek_strip, Some(Rect::new(0, 670, 1280, 28)));
+        assert_eq!(l.video, Rect::new(0, 60, 1280, 610));
         assert!(l.seek.is_some() && l.time.is_some() && l.volume.is_some());
         assert_layout_sane(1280, 720, &l);
 
         let l = Layout::compute(640, 360, false, true);
-        assert_eq!(l.video, Rect::new(0, 60, 640, 278));
         assert_eq!(l.status, Some(Rect::new(0, 338, 640, 22)));
+        assert_eq!(l.seek_strip, Some(Rect::new(0, 310, 640, 28)));
+        assert_eq!(l.video, Rect::new(0, 60, 640, 250));
         assert!(l.seek.is_some() && l.time.is_some() && l.volume.is_some());
         assert_layout_sane(640, 360, &l);
 
@@ -770,19 +887,33 @@ mod tests {
         assert_eq!(l.menu, Some(Rect::new(0, 0, 320, 24)));
         assert_eq!(l.toolbar, Some(Rect::new(0, 24, 320, 36)));
         assert_eq!(l.status, Some(Rect::new(0, 178, 320, 22)));
-        assert_eq!(l.video, Rect::new(0, 60, 320, 118));
-        // At 320 px the ten transport buttons fill the row; time/volume/seek
-        // drop out rather than overflowing, and all buttons stay hittable.
-        assert!(l.seek.is_none());
-        assert!(l.time.is_none());
+        assert_eq!(l.seek_strip, Some(Rect::new(0, 150, 320, 28)));
+        assert_eq!(l.video, Rect::new(0, 60, 320, 90));
+        // At 320 px the ten transport buttons fill the row so nothing else
+        // fits in the toolbar, but the full-width bottom strip still carries
+        // the seek bar and time readout.
         assert!(l.volume.is_none());
+        assert!(l.seek.is_some() && l.time.is_some());
         assert!(l.buttons.step_frame.w > 0 && l.buttons.step_frame.right() <= 320);
         assert_layout_sane(320, 200, &l);
 
-        // Once the window is a little wider the seek bar comes back.
-        let l = Layout::compute(480, 270, false, true);
-        assert!(l.seek.is_some());
-        assert_layout_sane(480, 270, &l);
+        // The five required sizes keep the strip directly above the status bar.
+        for (w, h) in [(1280, 720), (896, 504), (640, 360), (480, 300), (320, 200)] {
+            let l = Layout::compute(w, h, false, true);
+            let status = l.status.unwrap_or_else(|| panic!("{w}x{h}: no status bar"));
+            let strip = l
+                .seek_strip
+                .unwrap_or_else(|| panic!("{w}x{h}: no seek strip"));
+            assert_eq!(status.bottom(), h, "{w}x{h}: status not at bottom");
+            assert_eq!(strip.bottom(), status.y, "{w}x{h}: strip not above status");
+            assert_eq!(strip.right(), w, "{w}x{h}: strip not full width");
+            assert!(
+                l.video.bottom() <= strip.y,
+                "{w}x{h}: video overlaps seek strip"
+            );
+            assert!(l.seek.is_some(), "{w}x{h}: seek track dropped");
+            assert_layout_sane(w, h, &l);
+        }
     }
 
     #[test]
@@ -804,13 +935,33 @@ mod tests {
             if let Some(toolbar) = l.toolbar {
                 assert!(l.video.y >= toolbar.bottom(), "{w}x{h} video under toolbar");
             }
-            if let Some(status) = l.status {
+            if let Some(strip) = l.seek_strip {
+                assert!(
+                    l.video.bottom() <= strip.y,
+                    "{w}x{h} video overlaps seek strip"
+                );
+            } else if let Some(status) = l.status {
                 assert!(l.video.bottom() <= status.y, "{w}x{h} video under status");
+            }
+            if let Some(status) = l.status {
+                assert_eq!(status.bottom(), h, "{w}x{h} status not at bottom");
             }
             assert_layout_sane(w, h, &l);
         }
         assert_eq!(Layout::compute(0, 0, false, true), Layout::default());
         assert_eq!(Layout::compute(10, 10, false, true).video.h, 10);
+        // Tiny windows still lay out without panicking at every width.
+        for w in [0, 1, 10, 64, 100, 128, 178, 240, 320] {
+            for h in [0, 10, 40, 60, 90, 120, 174, 200] {
+                let l = Layout::compute(w, h, false, true);
+                if let Some(strip) = l.seek_strip {
+                    assert!(strip.right() <= w && strip.bottom() <= h);
+                    if let Some(track) = l.seek {
+                        assert!(track.w > 0 && track.x + track.w <= w);
+                    }
+                }
+            }
+        }
     }
 
     #[test]
@@ -818,12 +969,14 @@ mod tests {
         let hidden = Layout::compute(1920, 1080, true, false);
         assert_eq!(hidden.video, Rect::new(0, 0, 1920, 1080));
         assert!(hidden.menu.is_none() && hidden.toolbar.is_none() && hidden.status.is_none());
+        assert!(hidden.seek_strip.is_none());
         assert!(hidden.seek.is_none() && hidden.toolbar_hit(100.0, 30.0).is_none());
 
         let shown = Layout::compute(1920, 1080, true, true);
         assert_eq!(shown.video, Rect::new(0, 0, 1920, 1080));
         assert_eq!(shown.menu, Some(Rect::new(0, 0, 1920, 24)));
         assert_eq!(shown.toolbar, Some(Rect::new(0, 24, 1920, 36)));
+        assert_eq!(shown.seek_strip, Some(Rect::new(0, 1030, 1920, 28)));
         assert_eq!(shown.status, Some(Rect::new(0, 1058, 1920, 22)));
         assert_layout_sane(1920, 1080, &shown);
     }
@@ -858,7 +1011,8 @@ mod tests {
                 );
             }
         }
-        // Transport row order matches the classic toolbar left to right.
+        // Transport row order matches the classic toolbar left to right:
+        // Open..Step, spacer, volume, mute, fullscreen. Seek is not in it.
         let order = [
             b.open.x,
             b.play.x,
@@ -869,13 +1023,17 @@ mod tests {
             b.fast_forward.x,
             b.next.x,
             b.step_frame.x,
-            l.seek.unwrap().x,
+            l.volume.unwrap().x,
             b.mute.x,
             b.fullscreen.x,
         ];
         for pair in order.windows(2) {
             assert!(pair[0] < pair[1], "toolbar order wrong: {pair:?}");
         }
+        assert!(
+            l.seek.unwrap().y >= l.seek_strip.unwrap().y,
+            "seek track must live in the bottom strip"
+        );
     }
 
     #[test]
@@ -924,7 +1082,8 @@ mod tests {
     fn toolbar_hits_seek_and_volume_fractions() {
         let l = Layout::compute(1280, 720, false, true);
         let track = l.seek.unwrap();
-        let row_y = l.toolbar.unwrap().y as f64 + 10.0;
+        let strip = l.seek_strip.unwrap();
+        let row_y = strip.y as f64 + 10.0;
         let mid = track.x as f64 + track.w as f64 / 2.0;
         match l.toolbar_hit(mid, row_y) {
             Some(ToolbarHit::Seek(f)) => assert!((f - 0.5).abs() < 0.01, "mid seek gave {f}"),
@@ -938,9 +1097,25 @@ mod tests {
             Some(ToolbarHit::Seek(f)) => assert!(f > 0.99, "end seek gave {f}"),
             other => panic!("expected seek ~1, got {other:?}"),
         }
+        // The seek row spans the whole strip height for easy grabbing/dragging.
+        let top_y = strip.y as f64 + 0.5;
+        assert!(matches!(
+            l.toolbar_hit(mid, top_y),
+            Some(ToolbarHit::Seek(_))
+        ));
+        // Slop just past the track end still hits; far into the time readout
+        // does not.
+        let slop_x = (track.x + track.w) as f64 + 4.0;
+        assert!(matches!(
+            l.toolbar_hit(slop_x, row_y),
+            Some(ToolbarHit::Seek(f)) if f == 1.0
+        ));
+        let time = l.time.unwrap();
+        assert_eq!(l.toolbar_hit((time.x + time.w - 4) as f64, row_y), None);
         let volume = l.volume.unwrap();
+        let vol_y = l.toolbar.unwrap().y as f64 + 10.0;
         let vx = volume.x as f64 + volume.w as f64 * 0.75;
-        match l.toolbar_hit(vx, row_y) {
+        match l.toolbar_hit(vx, vol_y) {
             Some(ToolbarHit::Volume(v)) => assert!((v - 75).abs() <= 1, "volume gave {v}"),
             other => panic!("expected volume hit, got {other:?}"),
         }
@@ -948,6 +1123,9 @@ mod tests {
         assert_eq!(l.toolbar_hit(1.0, row_y), None);
         assert_eq!(l.toolbar_hit(640.0, 120.0), None);
         assert_eq!(l.toolbar_hit(640.0, 3.0), None);
+        // The old top-toolbar seek slot must no longer seek.
+        let tb = l.toolbar.unwrap();
+        assert_eq!(l.toolbar_hit(tb.x as f64 + 300.0, tb.y as f64 + 10.0), None);
     }
 
     #[test]
@@ -1108,6 +1286,45 @@ mod tests {
         let mut canvas = Canvas::new(&mut pixels, 64, 40);
         draw(&mut canvas, &view);
         assert!(pixels.iter().all(|p| *p == 0));
+    }
+
+    #[test]
+    fn seek_strip_hover_brightens_track_and_draws_bottom() {
+        let (w, h) = (640, 360);
+        let layout = Layout::compute(w, h, false, true);
+        let strip = layout.seek_strip.unwrap();
+        assert_eq!(strip.bottom(), layout.status.unwrap().y);
+        let track = layout.seek.unwrap();
+        let px = track.x + track.w - 60;
+        let py = track.y + track.h / 2;
+        let render = |cursor: Option<(f64, f64)>| -> u32 {
+            let mut pixels = vec![0u32; w * h];
+            let chrome = Chrome {
+                cursor,
+                ..Chrome::default()
+            };
+            let view = ChromeView {
+                layout: &layout,
+                state: &chrome,
+                favourites: &[],
+                play_state: PlayState::Playing,
+                position_ms: 30_000,
+                duration_ms: Some(60_000),
+                volume: 100,
+                muted: false,
+                rate: 1.0,
+                video_size: Some((640, 360)),
+                name: "clip.mp4",
+            };
+            let mut canvas = Canvas::new(&mut pixels, w, h);
+            draw(&mut canvas, &view);
+            pixels[py * w + px]
+        };
+        assert_eq!(render(None), TRACK_BG);
+        assert_eq!(
+            render(Some((strip.x as f64 + 40.0, strip.y as f64 + 10.0))),
+            TRACK_HOVER
+        );
     }
 
     #[test]
