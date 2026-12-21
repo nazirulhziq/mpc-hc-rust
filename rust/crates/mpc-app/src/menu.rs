@@ -29,6 +29,7 @@ pub(crate) enum Action {
     TogglePlaylist,
     ToggleFullscreen,
     ToggleOnTop,
+    ToggleAutoFit,
     Play,
     TogglePlay,
     Pause,
@@ -140,6 +141,7 @@ pub(crate) fn menus(favourites: &[Favourite]) -> Vec<Menu> {
                 MenuItem::item("Playlist", Action::TogglePlaylist),
                 MenuItem::item("Fullscreen", Action::ToggleFullscreen),
                 MenuItem::item("Always on top", Action::ToggleOnTop),
+                MenuItem::item("Auto-fit window to video", Action::ToggleAutoFit),
             ],
         },
         Menu {
@@ -540,7 +542,8 @@ mod tests {
             [
                 Some(Action::TogglePlaylist),
                 Some(Action::ToggleFullscreen),
-                Some(Action::ToggleOnTop)
+                Some(Action::ToggleOnTop),
+                Some(Action::ToggleAutoFit)
             ]
         );
         assert_eq!(

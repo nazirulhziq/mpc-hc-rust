@@ -232,6 +232,8 @@ impl App {
         }
         self.name.clear();
         self.current_path = None;
+        self.video_dims = None;
+        self.fit_pending = false;
         self.subtitles = crate::sidecars::Sidecars::default();
         self.playlist = crate::playlist::Playlist::new(Vec::new());
         self.osd.cancel_pointer();
@@ -394,6 +396,7 @@ impl App {
             Action::TogglePlaylist => self.playlist.visible = !self.playlist.visible,
             Action::ToggleFullscreen => self.fullscreen(),
             Action::ToggleOnTop => self.toggle_on_top(),
+            Action::ToggleAutoFit => self.toggle_auto_fit(),
             Action::TogglePlay => self.toggle_playback(now),
             Action::Play => self.start_playback(now),
             Action::Pause => self.pause_playback(now),

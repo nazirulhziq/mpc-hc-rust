@@ -74,6 +74,8 @@ struct Source {
     video: Option<Rc<RefCell<VideoDecoder>>>,
     audio: Option<Rc<RefCell<AudioDecoder>>>,
     audio_format: Option<StreamFormat>,
+    /// Video display size from the container probe, when the stream reports one.
+    video_size: Option<(u32, u32)>,
 }
 
 impl MediaSource for Source {
@@ -123,6 +125,12 @@ struct App {
 
     name: String,
     current_path: Option<PathBuf>,
+    /// Video display size of the current track, used by auto-fit.
+    video_dims: Option<(u32, u32)>,
+    /// `View → Auto-fit window to video` (in-memory, on by default).
+    auto_fit: bool,
+    /// A fit was requested before the window existed; apply it once it does.
+    fit_pending: bool,
     favourites: favourites::Favourites,
     playlist: Playlist,
     dropped: Vec<PathBuf>,
@@ -137,11 +145,12 @@ struct App {
 impl Source {
     fn open(path: &Path) -> Result<Self, mpc_media::MediaError> {
         let info = mpc_media::probe(path)?;
-        let video_idx = info
-            .streams
-            .iter()
-            .find(|s| s.kind == StreamKind::Video)
-            .map(|s| s.index);
+        let video_stream = info.streams.iter().find(|s| s.kind == StreamKind::Video);
+        let video_idx = video_stream.map(|s| s.index);
+        let video_size = video_stream.and_then(|s| match (s.width, s.height) {
+            (Some(w), Some(h)) if w > 0 && h > 0 => Some((w, h)),
+            _ => None,
+        });
         let audio_idx = info
             .streams
             .iter()
@@ -171,6 +180,7 @@ impl Source {
             video,
             audio,
             audio_format,
+            video_size,
         })
     }
 }
@@ -201,6 +211,9 @@ impl App {
             muted: Arc::new(AtomicI32::new(0)),
             name: String::new(),
             current_path: None,
+            video_dims: None,
+            auto_fit: true,
+            fit_pending: false,
             favourites: favourites::Favourites::load_default(),
             playlist: Playlist::default(),
             dropped: Vec::new(),
@@ -230,6 +243,13 @@ impl App {
             .transpose()
             .map_err(failed)?
             .flatten();
+        // Container metadata first, decoded first frame as the fallback.
+        let video_dims = source.video_size.or_else(|| {
+            video
+                .as_ref()
+                .filter(|f| f.width > 0 && f.height > 0)
+                .map(|f| (f.width, f.height))
+        });
         let audio = source
             .audio
             .as_ref()
@@ -266,6 +286,8 @@ impl App {
         self.subtitles = sidecars::Sidecars::new(path);
         self.player.open(source, now_ms());
         self.current_path = Some(path.to_path_buf());
+        self.video_dims = video_dims;
+        self.fit_window_to_video();
         self.osd.cancel_pointer();
         self.osd.reveal(now_ms());
         self.last_title = Instant::now() - Duration::from_secs(1);
@@ -293,6 +315,40 @@ impl App {
             }
         }
         first_error.map_or(Ok(()), Err)
+    }
+
+    /// Resize the window to the current video's aspect ratio (windowed mode
+    /// only) so a vertical clip gets a tall window with no pillarbox. Does
+    /// nothing when auto-fit is off or the track has no video; if the window
+    /// does not exist yet the request is remembered for `resumed`.
+    pub(crate) fn fit_window_to_video(&mut self) {
+        if !self.auto_fit {
+            return;
+        }
+        let Some((vw, vh)) = self.video_dims else {
+            return;
+        };
+        let Some(window) = self.window.clone() else {
+            self.fit_pending = true;
+            return;
+        };
+        if window.fullscreen().is_some() {
+            return;
+        }
+        let (avail_w, avail_h) = monitor_work_area(&window);
+        let chrome_h = windowed_chrome_height(&window);
+        let (w, h) = window_for_aspect(vw, vh, avail_w, avail_h, chrome_h);
+        let _ = window.request_inner_size(LogicalSize::new(w as f64, h as f64));
+        self.fit_pending = false;
+    }
+
+    /// Flip `View → Auto-fit window to video`; turning it back on re-fits the
+    /// current video immediately.
+    pub(crate) fn toggle_auto_fit(&mut self) {
+        self.auto_fit = !self.auto_fit;
+        if self.auto_fit {
+            self.fit_window_to_video();
+        }
     }
 
     fn fail(&mut self, event_loop: &ActiveEventLoop, message: std::fmt::Arguments<'_>) {
@@ -615,6 +671,83 @@ fn fit_rect(dw: usize, dh: usize, sw: usize, sh: usize) -> (usize, usize, usize,
     ((dw - tw) / 2, (dh - th) / 2, tw, th)
 }
 
+/// Minimum inner window size (logical px) the aspect fit never goes below.
+const MIN_INNER_W: u32 = 320;
+const MIN_INNER_H: u32 = 240;
+/// Fraction of the monitor work area the auto-fit video height aims for.
+const FIT_WORK_FRACTION: f64 = 0.90;
+
+/// Inner window size (width, height) whose video area has the aspect ratio of
+/// a `vw`x`vh` video, so a 9:16 clip opens as a tall window with no side bars
+/// (classic MPC-HC auto-zoom). The video height targets 90% of the work area
+/// left after the window's chrome bars (`avail_h - chrome_h`); when the video
+/// is wider than the monitor it is clamped by `avail_w` instead. The window
+/// height adds `chrome_h` back because the bars are stacked above and below
+/// the picture. Whole logical pixels, aspect kept within half a pixel, and
+/// never smaller than 320x240 inner.
+fn window_for_aspect(vw: u32, vh: u32, avail_w: u32, avail_h: u32, chrome_h: u32) -> (u32, u32) {
+    let min = (MIN_INNER_W, MIN_INNER_H);
+    if vw == 0 || vh == 0 || avail_w == 0 {
+        return min;
+    }
+    let work_h = avail_h.saturating_sub(chrome_h);
+    if work_h == 0 {
+        return min;
+    }
+    let mut th = ((work_h as f64) * FIT_WORK_FRACTION).round().max(1.0);
+    let mut tw = (th * vw as f64 / vh as f64).round().max(1.0);
+    if tw > avail_w as f64 {
+        tw = avail_w as f64;
+        th = (tw * vh as f64 / vw as f64).round().max(1.0);
+    }
+    let w = (tw.min(u32::MAX as f64) as u32).max(MIN_INNER_W);
+    let h = ((th + chrome_h as f64).min(u32::MAX as f64) as u32).max(MIN_INNER_H);
+    (w, h)
+}
+
+/// Logical work area of the window's current monitor: the monitor's physical
+/// size divided by its scale factor, minus a fixed allowance for the taskbar
+/// and the OS window frame (`winit` does not expose the work area, so this is
+/// the closest approximation that works on both Windows and Linux).
+fn monitor_work_area(window: &Window) -> (u32, u32) {
+    /// Taskbar (~48 logical px on Windows) plus the titlebar/frame (~31 px).
+    const TASKBAR_ALLOWANCE: u32 = 80;
+    let monitor = window
+        .current_monitor()
+        .or_else(|| window.primary_monitor());
+    let Some(monitor) = monitor else {
+        return (1280, 720 - TASKBAR_ALLOWANCE);
+    };
+    let size = monitor.size();
+    let scale = monitor.scale_factor();
+    let w = (size.width as f64 / scale).floor();
+    let h = ((size.height as f64 / scale).floor() - TASKBAR_ALLOWANCE as f64).max(0.0);
+    (
+        (w.max(MIN_INNER_W as f64)) as u32,
+        (h.max(MIN_INNER_H as f64)) as u32,
+    )
+}
+
+/// Height in logical px of the windowed chrome bars (menu + toolbar + status)
+/// for the window's current size, derived from `Layout::compute` so it tracks
+/// the layout rules; falls back to a 1280x720 measurement before the window
+/// has a non-zero size. `inner_size` is physical px, so it is divided by the
+/// scale factor first: the fit works in logical pixels end to end.
+fn windowed_chrome_height(window: &Window) -> u32 {
+    let size = window.inner_size();
+    let scale = window.scale_factor();
+    let (w, h) = if size.width == 0 || size.height == 0 {
+        (1280, 720)
+    } else {
+        (
+            (size.width as f64 / scale).round() as usize,
+            (size.height as f64 / scale).round() as usize,
+        )
+    };
+    let layout = chrome::Layout::compute(w, h, false, true);
+    h.saturating_sub(layout.video.h) as u32
+}
+
 /// What the sink was opened with; `description` is logged verbatim, e.g.
 /// `48000 Hz, 2 ch, f32`.
 struct SinkTarget {
@@ -698,6 +831,8 @@ impl ApplicationHandler for App {
         }
         window.request_redraw();
         self.window = Some(window);
+        // A file opened before the window existed (startup args, drop) fits now.
+        self.fit_window_to_video();
     }
 
     fn window_event(
@@ -777,6 +912,9 @@ impl ApplicationHandler for App {
             if let Err(e) = self.open_files(paths) {
                 report_error(format_args!("{e}"));
             }
+        }
+        if self.fit_pending {
+            self.fit_window_to_video();
         }
         if self.player.state() == PlayState::Empty {
             event_loop.set_control_flow(ControlFlow::Wait);
@@ -862,5 +1000,103 @@ mod fit_tests {
     fn degenerate_sizes_do_not_panic() {
         assert_eq!(fit_rect(0, 0, 0, 0), (0, 0, 0, 0));
         assert_eq!(fit_rect(10, 0, 100, 100), (0, 0, 10, 0));
+    }
+}
+
+#[cfg(test)]
+mod aspect_tests {
+    use super::{window_for_aspect, MIN_INNER_H, MIN_INNER_W};
+
+    /// 1080p work area minus an 80 px taskbar/frame allowance, 82 px chrome.
+    const WORK_W: u32 = 1920;
+    const WORK_H: u32 = 1080;
+    const CHROME: u32 = 82;
+
+    fn check(vw: u32, vh: u32, avail_w: u32, avail_h: u32, chrome_h: u32) -> (u32, u32) {
+        let (w, h) = window_for_aspect(vw, vh, avail_w, avail_h, chrome_h);
+        assert!(
+            w >= MIN_INNER_W && h >= MIN_INNER_H,
+            "{w}x{h} below minimum"
+        );
+        let video_h = h as f64 - chrome_h as f64;
+        let ideal_w = video_h * vw as f64 / vh as f64;
+        assert!(
+            (w as f64 - ideal_w).abs() <= 1.0 || w == MIN_INNER_W || h == MIN_INNER_H,
+            "{vw}x{vh}: window {w}x{h} aspect off by {} px",
+            (w as f64 - ideal_w).abs()
+        );
+        (w, h)
+    }
+
+    #[test]
+    fn vertical_1080x1920_opens_tall_with_no_pillarbox() {
+        let (w, h) = check(1080, 1920, WORK_W, WORK_H, CHROME);
+        assert_eq!((w, h), (505, 980));
+        assert!(h > w, "vertical video must get a tall window");
+        let ratio = w as f64 / (h - CHROME) as f64;
+        assert!((ratio - 1080.0 / 1920.0).abs() < 0.001, "ratio {ratio}");
+    }
+
+    #[test]
+    fn landscape_1920x1080_fills_ninety_percent() {
+        assert_eq!(check(1920, 1080, WORK_W, WORK_H, CHROME), (1596, 980));
+    }
+
+    #[test]
+    fn four_by_three_1440x1080() {
+        assert_eq!(check(1440, 1080, WORK_W, WORK_H, CHROME), (1197, 980));
+    }
+
+    #[test]
+    fn uhd_3840x2160_matches_1080p() {
+        assert_eq!(check(3840, 2160, WORK_W, WORK_H, CHROME), (1596, 980));
+    }
+
+    #[test]
+    fn tiny_256x144_scales_up_to_work_area() {
+        assert_eq!(check(256, 144, WORK_W, WORK_H, CHROME), (1596, 980));
+    }
+
+    #[test]
+    fn ultrawide_is_clamped_by_width() {
+        // 21:9 at 90% height would be 2133 px wide; clamp to the work width.
+        let (w, h) = check(2560, 1080, WORK_W, WORK_H, CHROME);
+        assert_eq!((w, h), (1920, 892));
+        assert!(w <= WORK_W && h <= WORK_H);
+    }
+
+    #[test]
+    fn absurd_sizes_clamp_without_overflow() {
+        // Square and huge: fits the nominal 90% of work height, still sane.
+        let (w, h) = check(u32::MAX, u32::MAX, u32::MAX, u32::MAX, 80);
+        assert!(w >= MIN_INNER_W && h >= MIN_INNER_H);
+        // Ultra-wide extreme: clamped by the work width, height collapses to
+        // the inner minimum.
+        let (w, h) = check(u32::MAX, 1, WORK_W, WORK_H, CHROME);
+        assert_eq!((w, h), (WORK_W, MIN_INNER_H));
+        // Ultra-tall extreme: width collapses to the inner minimum.
+        let (w, h) = check(1, u32::MAX, WORK_W, WORK_H, CHROME);
+        assert_eq!((w, h), (MIN_INNER_W, 980));
+    }
+
+    #[test]
+    fn degenerate_zero_sizes_fall_back_to_minimum() {
+        let min = (MIN_INNER_W, MIN_INNER_H);
+        assert_eq!(window_for_aspect(0, 0, WORK_W, WORK_H, CHROME), min);
+        assert_eq!(window_for_aspect(1920, 0, WORK_W, WORK_H, CHROME), min);
+        assert_eq!(window_for_aspect(0, 1080, WORK_W, WORK_H, CHROME), min);
+        assert_eq!(window_for_aspect(1920, 1080, 0, WORK_H, CHROME), min);
+        assert_eq!(window_for_aspect(1920, 1080, WORK_W, 0, CHROME), min);
+        assert_eq!(window_for_aspect(1920, 1080, WORK_W, 40, CHROME), min);
+    }
+
+    #[test]
+    fn fitted_window_width_is_valid_for_fit_rect() {
+        // The auto-fitted video area leaves no bars: fit_rect is a no-op box.
+        let (w, h) = window_for_aspect(1080, 1920, WORK_W, WORK_H, CHROME);
+        let video = (w, h - CHROME);
+        assert!(video.0 > 0 && video.1 > 0);
+        let ratio_video = video.0 as f64 / video.1 as f64;
+        assert!((ratio_video - 0.5625).abs() < 0.002);
     }
 }
