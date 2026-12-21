@@ -2,7 +2,7 @@
 //! bitmap font (pure geometry + state, unit-tested without a window).
 
 use crate::chrome::{draw_button, Rect, ACCENT, BORDER, HOVER, PANEL_BG, TEXT, WHITE};
-use crate::font::Canvas;
+use crate::font::{fit_text, Canvas};
 
 const PAD: usize = 16;
 const ROW_H: usize = 26;
@@ -16,6 +16,8 @@ const ABOUT_LOGO: usize = 48;
 pub(crate) enum PanelKind {
     Settings,
     About,
+    /// Media info for the current file (context menu Properties).
+    Properties,
 }
 
 /// Dummy-persisted settings (real settings storage lives in another task).
@@ -80,6 +82,7 @@ fn desired_size(kind: PanelKind) -> (usize, usize) {
     match kind {
         PanelKind::Settings => (380, TITLE_H + ROW_H * 3 + 44),
         PanelKind::About => (400, TITLE_H + 96 + 56),
+        PanelKind::Properties => (400, TITLE_H + ROW_H * 5 + 44),
     }
 }
 
@@ -167,7 +170,9 @@ pub(crate) fn hit(
                 None
             }
         }
-        PanelKind::About => close_rect(p).contains(x, y).then_some(PanelHit::Close),
+        PanelKind::About | PanelKind::Properties => {
+            close_rect(p).contains(x, y).then_some(PanelHit::Close)
+        }
     }
 }
 
@@ -262,6 +267,58 @@ fn draw_about(canvas: &mut Canvas<'_>, p: Rect, cursor: Option<(f64, f64)>) {
     draw_button(canvas, close, "Close", hovered, TEXT);
 }
 
+fn draw_properties(
+    canvas: &mut Canvas<'_>,
+    p: Rect,
+    view: &crate::chrome::ChromeView<'_>,
+    cursor: Option<(f64, f64)>,
+) {
+    frame(canvas, p);
+    canvas.text(p.x + PAD, p.y + (TITLE_H - 14) / 2, "Properties", 2, TEXT);
+    canvas.fill(
+        p.x + PAD,
+        p.y + TITLE_H - 4,
+        p.w.saturating_sub(PAD * 2),
+        1,
+        BORDER,
+    );
+    let video = view
+        .video_size
+        .map(|(w, h)| format!("{w} x {h}"))
+        .unwrap_or_else(|| "none".into());
+    let volume = if view.muted {
+        format!("{} (muted)", view.volume.clamp(0, 100))
+    } else {
+        format!("{}", view.volume.clamp(0, 100))
+    };
+    let duration = view
+        .duration_ms
+        .map(crate::chrome::stamp)
+        .unwrap_or_else(|| "--:--:--".into());
+    let rows = [
+        ("File", view.name.to_string()),
+        ("Video", video),
+        (
+            "State",
+            crate::chrome::state_label(view.play_state).to_string(),
+        ),
+        (
+            "Position",
+            format!("{} / {}", crate::chrome::stamp(view.position_ms), duration),
+        ),
+        ("Volume", volume),
+    ];
+    let mut y = p.y + TITLE_H + 4;
+    for (label, value) in rows {
+        let line = fit_text(&format!("{label}: {value}"), p.w.saturating_sub(PAD * 2), 1);
+        canvas.text(p.x + PAD, y, &line, 1, TEXT);
+        y += ROW_H;
+    }
+    let close = close_rect(p);
+    let hovered = cursor.is_some_and(|(x, y)| close.contains(x, y));
+    draw_button(canvas, close, "Close", hovered, TEXT);
+}
+
 /// Draw the open panel over a dimmed frame; returns true when something was
 /// drawn.
 pub(crate) fn draw(
@@ -269,6 +326,7 @@ pub(crate) fn draw(
     state: &PanelState,
     settings: &Settings,
     cursor: Option<(f64, f64)>,
+    view: &crate::chrome::ChromeView<'_>,
 ) -> bool {
     let Some(kind) = state.kind else {
         return false;
@@ -280,6 +338,7 @@ pub(crate) fn draw(
     match kind {
         PanelKind::Settings => draw_settings(canvas, p, settings, cursor),
         PanelKind::About => draw_about(canvas, p, cursor),
+        PanelKind::Properties => draw_properties(canvas, p, view, cursor),
     }
     true
 }

@@ -16,6 +16,7 @@
 
 mod audio;
 mod chrome;
+mod context;
 mod controls;
 mod diagnostics;
 mod favourites;
@@ -524,7 +525,8 @@ impl App {
         let chrome_visible = !fullscreen
             || self.osd.visible(now)
             || self.chrome.menu.is_open()
-            || self.chrome.panel.is_open();
+            || self.chrome.panel.is_open()
+            || self.chrome.context.is_open();
         let layout = chrome::Layout::compute(dw, dh, fullscreen, chrome_visible);
         buffer.fill(0);
         let frame = self
@@ -543,9 +545,14 @@ impl App {
             });
             let rgba = &composited.as_ref().unwrap_or(frame).rgba;
             // Fit inside the video area preserving the video's aspect ratio
-            // (letterbox for wide video, pillarbox for vertical video). The
-            // windowed chrome bars never cover the picture.
-            let (ox, oy, tw, th) = fit_rect(layout.video.w, layout.video.h, sw, sh);
+            // (letterbox for wide video, pillarbox for vertical video), or
+            // stretch to fill the whole video area when the context menu's
+            // Video Size / Aspect > Fill mode is active.
+            let (ox, oy, tw, th) = if self.chrome.fill {
+                (0, 0, layout.video.w, layout.video.h)
+            } else {
+                fit_rect(layout.video.w, layout.video.h, sw, sh)
+            };
             let vx = layout.video.x;
             let vy = layout.video.y;
             for y in 0..th {
@@ -729,7 +736,7 @@ impl ApplicationHandler for App {
                         if self.chrome.panel.is_open() {
                             self.chrome.panel.close();
                             self.chrome.settings.persist();
-                        } else if !self.chrome.menu.escape() {
+                        } else if !self.chrome.context.escape() && !self.chrome.menu.escape() {
                             event_loop.exit();
                         }
                     }

@@ -25,6 +25,16 @@ const MEDIA_EXTENSIONS: &[&str] = &[
     "ogv", "mp3", "m4a", "aac", "flac", "wav", "ogg", "opus", "wma",
 ];
 
+/// Whether `(x, y)` lies on a visible chrome bar (menu, toolbar, status).
+/// In fullscreen the video area covers the whole window, so right-clicks on
+/// the overlaid bars must not open the context menu.
+fn on_chrome_bars(layout: &Layout, x: f64, y: f64) -> bool {
+    [layout.menu, layout.toolbar, layout.status]
+        .into_iter()
+        .flatten()
+        .any(|bar| bar.contains(x, y))
+}
+
 /// Next faster playback rate on the ladder, clamped at 4x.
 pub(crate) fn next_rate(rate: f64) -> f64 {
     step_rate(rate, 1)
@@ -80,8 +90,26 @@ impl App {
         let chrome_visible = !fullscreen
             || self.osd.visible(now)
             || self.chrome.menu.is_open()
-            || self.chrome.panel.is_open();
+            || self.chrome.panel.is_open()
+            || self.chrome.context.is_open();
         Layout::compute(width, height, fullscreen, chrome_visible)
+    }
+
+    /// Current player state used to build the right-click context menu.
+    fn context_state(&self) -> crate::context::ContextState {
+        crate::context::ContextState {
+            playing: self.player.state() == PlayState::Playing,
+            speed: self.player.rate(),
+            fill: self.chrome.fill,
+            subtitles: self.subtitles.is_enabled(),
+            muted: self.player.is_muted(),
+            playlist: self.playlist.visible,
+            always_on_top: self.chrome.always_on_top,
+            fullscreen: self
+                .window
+                .as_ref()
+                .is_some_and(|window| window.fullscreen().is_some()),
+        }
     }
 
     pub(super) fn toggle_playback(&mut self, now: i64) {
@@ -427,6 +455,15 @@ impl App {
             Action::ToggleMute => self.toggle_mute(),
             Action::PreviousTrack => self.switch_track(Direction::Previous),
             Action::NextTrack => self.switch_track(Direction::Next),
+            Action::SetRate(cents) => {
+                let rate = f64::from(cents) / 100.0;
+                self.change_rate(rate, now);
+            }
+            Action::VolumeUp => self.change_volume(VOLUME_STEP),
+            Action::VolumeDown => self.change_volume(-VOLUME_STEP),
+            Action::VideoAutoFit => self.chrome.fill = false,
+            Action::VideoFill => self.chrome.fill = true,
+            Action::OpenProperties => self.chrome.panel.open(panel::PanelKind::Properties),
         }
         self.osd.reveal(now);
         self.request_redraw();
@@ -486,6 +523,15 @@ impl App {
         y: f64,
         now: i64,
     ) {
+        // The context menu overlays everything: it is hit-tested first and
+        // consumes the press whether an item runs, a submenu opens, or the
+        // click lands outside and dismisses it.
+        if self.chrome.context.is_open() {
+            if let Some(action) = self.chrome.context.press(width, height, x, y) {
+                self.dispatch(action, now);
+            }
+            return;
+        }
         // Panels are modal over the whole window.
         if let Some(kind) = self.chrome.panel.kind {
             if let Some(hit) = panel::hit(kind, width, height, x, y) {
@@ -537,6 +583,9 @@ impl App {
     }
 
     fn pointer_release(&mut self, now: i64) {
+        if self.chrome.context.is_open() {
+            return;
+        }
         match self.chrome.drag_kind() {
             Drag::Seek => {
                 if let Some(fraction) = self.chrome.end_seek() {
@@ -566,6 +615,12 @@ impl App {
                 self.chrome.cursor = Some((x, y));
                 self.osd.motion_cursor((x, y));
                 self.osd.reveal(now);
+                // Dragging is ignored while the context menu is open.
+                if self.chrome.context.is_open() {
+                    self.chrome.context.hover(width, height, x, y);
+                    self.request_redraw();
+                    return;
+                }
                 match self.chrome.drag_kind() {
                     Drag::Seek => {
                         if let Some(track) = layout.seek {
@@ -611,8 +666,37 @@ impl App {
                 self.osd.reveal(now);
                 self.request_redraw();
             }
+            WindowEvent::MouseInput {
+                button: MouseButton::Right,
+                state: ElementState::Pressed,
+                ..
+            } => {
+                let (x, y) = self.chrome.cursor.unwrap_or((-1.0, -1.0));
+                let pos = (x.max(0.0) as usize, y.max(0.0) as usize);
+                let state = self.context_state();
+                if self.chrome.context.is_open() {
+                    // Right click again dismisses everything.
+                    self.chrome.context.right_click(pos, &state);
+                } else if !self.chrome.panel.is_open()
+                    && layout.video.contains(x, y)
+                    && !on_chrome_bars(&layout, x, y)
+                {
+                    self.chrome.cancel_drag();
+                    self.osd.set_dragging(false);
+                    self.chrome.menu.close();
+                    self.chrome.context.open_at(pos, &state);
+                } else {
+                    self.chrome.menu.close();
+                }
+                self.osd.reveal(now);
+                self.request_redraw();
+            }
             WindowEvent::MouseInput { .. } => {}
             WindowEvent::MouseWheel { delta, .. } => {
+                // Wheel is ignored while the context menu is open.
+                if self.chrome.context.is_open() {
+                    return;
+                }
                 let x11_legacy = matches!(delta, MouseScrollDelta::LineDelta(_, y) if y.abs() == 1.0)
                     && window.display_handle().is_ok_and(|display| {
                         matches!(
@@ -634,6 +718,7 @@ impl App {
             WindowEvent::Focused(false) => {
                 self.chrome.cancel_drag();
                 self.chrome.menu.close();
+                self.chrome.context.close();
                 self.osd.set_dragging(false);
                 self.osd.cancel_pointer();
                 self.request_redraw();

@@ -49,6 +49,16 @@ pub(crate) enum Action {
     ToggleMute,
     PreviousTrack,
     NextTrack,
+    /// Set playback speed to an absolute rate in hundredths (`100` = 1.00x).
+    SetRate(u16),
+    /// Volume up/down by one step (context-menu Audio submenu).
+    VolumeUp,
+    VolumeDown,
+    /// Video sizing: auto-fit preserving aspect, or stretch to fill.
+    VideoAutoFit,
+    VideoFill,
+    /// Media info panel (context-menu Properties).
+    OpenProperties,
 }
 
 pub(crate) struct MenuItem {
