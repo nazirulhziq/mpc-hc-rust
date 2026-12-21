@@ -3,7 +3,7 @@ resolver = "2"
 members = ["crates/mpc-core", "crates/mpc-subtitle", "crates/mpc-clock", "crates/mpc-player", "crates/mpc-audio", "crates/mpc-media", "crates/mpc-app"]
 
 [workspace.package]
-version = "0.8.1"
+version = "0.9.0"
 edition = "2021"
 license = "GPL-2.0-or-later"
 

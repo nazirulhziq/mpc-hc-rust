@@ -119,6 +119,8 @@ struct App {
     subtitles: sidecars::Sidecars,
 
     sink: Option<Box<dyn AudioSink>>,
+    /// Live gain handle of the device sink (mute/volume applied per callback).
+    sink_gain: Option<std::sync::Arc<mpc_audio::Gain>>,
     sink_target: Option<StreamFormat>,
     audio_format: Option<StreamFormat>,
     resampler: Converter,
@@ -140,6 +142,8 @@ struct App {
     seek_stale: bool,
     /// Pending GitHub update check (result arrives on this channel).
     update_rx: Option<std::sync::mpsc::Receiver<Result<String, String>>>,
+    /// Pending seamless update install (download + run installer).
+    install_rx: Option<std::sync::mpsc::Receiver<Result<String, String>>>,
     /// True once the startup check already popped the About panel.
     update_prompted: bool,
     favourites: favourites::Favourites,
@@ -213,6 +217,7 @@ impl App {
             last_pts: 0,
             subtitles: sidecars::Sidecars::default(),
             sink: None,
+            sink_gain: None,
             sink_target: None,
             audio_format: None,
             resampler: Converter::new(48_000, 2, 48_000, 2),
@@ -227,6 +232,7 @@ impl App {
             fit_pending: false,
             seek_stale: false,
             update_rx: None,
+            install_rx: None,
             update_prompted: false,
             favourites: favourites::Favourites::load_default(),
             playlist: Playlist::default(),
@@ -414,6 +420,7 @@ impl App {
     fn configure_audio_output(&mut self, stream: Option<StreamFormat>) {
         let Some(stream) = stream else {
             self.sink = None;
+            self.sink_gain = None;
             self.sink_target = None;
             self.audio_format = None;
             self.resampler = Converter::new(48_000, 2, 48_000, 2);
@@ -424,6 +431,13 @@ impl App {
         if !reuse {
             let (sink, target) = build_sink(stream.sample_rate, stream.channels);
             diagnostic(format_args!("audio sink: {}", target.description));
+            self.sink_gain = sink.gain();
+            if let Some(g) = &self.sink_gain {
+                g.volume
+                    .store(self.volume.load(Ordering::Relaxed), Ordering::Relaxed);
+                g.muted
+                    .store(self.muted.load(Ordering::Relaxed), Ordering::Relaxed);
+            }
             let capacity =
                 (target.sample_rate as usize * usize::from(target.channels) * 2).max(4096);
             self.sink = Some(sink);
@@ -554,16 +568,16 @@ impl App {
     /// tail at the front of the ring for the next pump.
     fn pump_audio(&mut self) {
         let Some(sink) = &self.sink else { return };
-        let vol = self.volume.load(Ordering::Relaxed);
-        let muted = self.muted.load(Ordering::Relaxed) != 0;
+        // Volume / mute are applied in the device callback (CpalSink::gain), so
+        // a mute click is audible immediately; nothing is attenuated here.
         let mut ring = self.ring.lock().unwrap_or_else(|e| e.into_inner());
         pump_ring_into_sink(
             &mut ring,
             sink.as_ref(),
             &mut self.drain,
             &mut self.scaled,
-            vol,
-            muted,
+            100,
+            false,
         );
     }
 
@@ -590,10 +604,58 @@ impl App {
         self.request_redraw();
     }
 
+    /// Seamless update: download the installer for the newest release and
+    /// launch it. The app exits on Windows once the installer is running so
+    /// msiexec can replace the binaries.
+    pub(crate) fn start_update_install(&mut self, tag: String) {
+        if self.install_rx.is_some() || self.update_rx.is_some() {
+            return;
+        }
+        self.chrome.update = update::State::Installing(tag);
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(update::download_and_install());
+        });
+        self.install_rx = Some(rx);
+        self.request_redraw();
+    }
+
+    fn poll_install(&mut self) -> bool {
+        let Some(rx) = &self.install_rx else {
+            return false;
+        };
+        match rx.try_recv() {
+            Ok(Ok(name)) => {
+                self.install_rx = None;
+                diagnostic(format_args!("mpc-app: update installer started ({name})"));
+                self.chrome.update = update::State::UpToDate;
+                #[cfg(windows)]
+                {
+                    self.exit_requested = true;
+                }
+                self.request_redraw();
+                false
+            }
+            Ok(Err(e)) => {
+                self.install_rx = None;
+                diagnostic(format_args!("mpc-app: update install failed: {e}"));
+                self.chrome.update = update::State::Failed(e);
+                self.request_redraw();
+                false
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => true,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                self.install_rx = None;
+                false
+            }
+        }
+    }
+
     /// Drain the background update check. Returns true while one is pending.
     fn poll_update(&mut self) -> bool {
+        let installing = self.poll_install();
         let Some(rx) = &self.update_rx else {
-            return false;
+            return installing;
         };
         match rx.try_recv() {
             Ok(Ok(tag)) => {
@@ -922,7 +984,7 @@ impl ApplicationHandler for App {
         let attrs = Window::default_attributes()
             .with_title(TITLE)
             .with_window_icon(Some(idle::icon()))
-            .with_min_inner_size(LogicalSize::new(280.0, 120.0))
+            .with_min_inner_size(LogicalSize::new(300.0, 200.0))
             .with_inner_size(LogicalSize::new(896.0, 504.0));
         let window = match event_loop.create_window(attrs) {
             Ok(w) => Arc::new(w),
@@ -1019,6 +1081,17 @@ impl ApplicationHandler for App {
                 self.request_redraw();
             }
             WindowEvent::RedrawRequested => {
+                // Drive the pipeline here too: on Windows the live resize loop
+                // delivers WM_PAINT without running about_to_wait, so ticking
+                // only there freezes the picture while the audio keeps going.
+                if self.player.state() != PlayState::Empty {
+                    let now = now_ms();
+                    let pos = self.player.position_at(now).as_ms();
+                    self.pump_audio_decode(pos);
+                    self.pump_audio();
+                    let _ = self.advance_video(pos);
+                    let _ = self.subtitles.update(pos);
+                }
                 if let Err(e) = self.present() {
                     self.fail(
                         event_loop,

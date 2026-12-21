@@ -8,8 +8,6 @@
 use std::process::{Command, Stdio};
 use std::sync::mpsc::{self, Receiver};
 
-/// Public page opened by "Open release page" / "Download".
-pub(crate) const RELEASES_URL: &str = "https://github.com/nazirulhziq/mpc-hc-rust/releases/latest";
 const API_URL: &str = "https://api.github.com/repos/nazirulhziq/mpc-hc-rust/releases/latest";
 /// Version compiled into this build (`rust/Cargo.toml`).
 pub(crate) const CURRENT: &str = env!("CARGO_PKG_VERSION");
@@ -23,6 +21,8 @@ pub(crate) enum State {
     UpToDate,
     /// Tag of a newer release, e.g. `v0.6.1`.
     Available(String),
+    /// Downloading the installer / launching it.
+    Installing(String),
     Failed(String),
 }
 
@@ -75,6 +75,68 @@ fn hide_console(cmd: &mut Command) {
 /// Query the GitHub API for the newest release tag (blocking; call from a
 /// worker thread).
 pub(crate) fn fetch_latest_tag() -> Result<String, String> {
+    let body = curl_text(API_URL)?;
+    parse_tag(&body).ok_or_else(|| "no release tag in GitHub response".to_string())
+}
+
+/// A release: tag + `(name, download_url)` pairs for its assets.
+pub(crate) struct Release {
+    pub tag: String,
+    pub assets: Vec<(String, String)>,
+}
+
+/// Pull every `browser_download_url` out of the JSON; the asset name is the
+/// last path segment of the URL.
+pub(crate) fn parse_assets(json: &str) -> Vec<(String, String)> {
+    let key = "\"browser_download_url\"";
+    let mut out = Vec::new();
+    let mut rest = json;
+    while let Some(at) = rest.find(key) {
+        rest = &rest[at + key.len()..];
+        let Some(colon) = rest.find(':') else { break };
+        let after = rest[colon + 1..].trim_start();
+        let Some(stripped) = after.strip_prefix('"') else {
+            break;
+        };
+        let Some(end) = stripped.find('"') else { break };
+        let url = &stripped[..end];
+        if let Some(name) = url.rsplit('/').next().filter(|n| !n.is_empty()) {
+            out.push((name.to_string(), url.to_string()));
+        }
+        rest = &stripped[end..];
+    }
+    out
+}
+
+/// Asset to install for this platform: the MSI on Windows, the .deb on Linux.
+pub(crate) fn pick_asset(assets: &[(String, String)]) -> Option<(String, String)> {
+    #[cfg(windows)]
+    let wanted = [".msi"];
+    #[cfg(not(windows))]
+    let wanted = [".deb", ".tar.gz"];
+    for suffix in wanted {
+        if let Some(found) = assets
+            .iter()
+            .find(|(name, _)| name.ends_with(suffix))
+            .cloned()
+        {
+            return Some(found);
+        }
+    }
+    None
+}
+
+/// Fetch the newest release: tag + assets.
+pub(crate) fn fetch_release() -> Result<Release, String> {
+    let body = curl_text(API_URL)?;
+    let tag = parse_tag(&body).ok_or_else(|| "no release tag in GitHub response".to_string())?;
+    Ok(Release {
+        tag,
+        assets: parse_assets(&body),
+    })
+}
+
+fn curl_text(url: &str) -> Result<String, String> {
     let mut cmd = Command::new("curl");
     hide_console(&mut cmd);
     let output = cmd
@@ -82,12 +144,12 @@ pub(crate) fn fetch_latest_tag() -> Result<String, String> {
             "-sS",
             "-f",
             "--max-time",
-            "8",
+            "10",
             "-H",
             "User-Agent: mpc-hc-rust-update-check",
             "-H",
             "Accept: application/vnd.github+json",
-            API_URL,
+            url,
         ])
         .stdin(Stdio::null())
         .stderr(Stdio::null())
@@ -96,8 +158,58 @@ pub(crate) fn fetch_latest_tag() -> Result<String, String> {
     if !output.status.success() {
         return Err(format!("GitHub returned {}", output.status));
     }
-    let body = String::from_utf8_lossy(&output.stdout);
-    parse_tag(&body).ok_or_else(|| "no release tag in GitHub response".to_string())
+    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+/// Download `url` to `dest` (blocking, curl with progress hidden).
+fn download(url: &str, dest: &std::path::Path) -> Result<(), String> {
+    let mut cmd = Command::new("curl");
+    hide_console(&mut cmd);
+    let status = cmd
+        .args(["-sS", "-f", "-L", "--max-time", "600", "-o"])
+        .arg(dest)
+        .arg(url)
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map_err(|e| format!("could not run curl: {e}"))?;
+    if !status.success() {
+        return Err(format!("download failed ({status})"));
+    }
+    Ok(())
+}
+
+/// Launch the downloaded installer so it installs this app in place.
+fn launch_installer(path: &std::path::Path) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        let mut cmd = Command::new("msiexec");
+        hide_console(&mut cmd);
+        cmd.args(["/i"]).arg(path).args(["/passive", "/norestart"]);
+        cmd.spawn()
+            .map(|_| ())
+            .map_err(|e| format!("could not start the installer: {e}"))
+    }
+    #[cfg(not(windows))]
+    {
+        Command::new("xdg-open")
+            .arg(path)
+            .spawn()
+            .map(|_| ())
+            .map_err(|e| format!("could not open the package: {e}"))
+    }
+}
+
+/// Seamless update: fetch the newest release, download the installer for this
+/// platform into the temp dir and start it. Returns the downloaded file name.
+pub(crate) fn download_and_install() -> Result<String, String> {
+    let release = fetch_release()?;
+    let (name, url) = pick_asset(&release.assets)
+        .ok_or_else(|| format!("no installer asset in release {}", release.tag))?;
+    let dest = std::env::temp_dir().join(&name);
+    download(&url, &dest)?;
+    launch_installer(&dest)?;
+    Ok(name)
 }
 
 /// Run the check on a background thread; the receiver yields the result.
@@ -109,26 +221,13 @@ pub(crate) fn spawn_check() -> Receiver<Result<String, String>> {
     rx
 }
 
-/// Open `url` in the user's default browser.
-pub(crate) fn open_url(url: &str) {
-    #[cfg(windows)]
-    {
-        let mut cmd = Command::new("cmd");
-        hide_console(&mut cmd);
-        let _ = cmd.args(["/C", "start", "", url]).spawn();
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = Command::new("xdg-open").arg(url).spawn();
-    }
-}
-
 /// Human-readable status line for the About panel.
 pub(crate) fn status_line(state: &State) -> String {
     match state {
         State::Idle => format!("Version {CURRENT} — press Check for updates"),
         State::Checking => "Checking GitHub for updates…".to_string(),
         State::UpToDate => format!("You are up to date (v{CURRENT})"),
+        State::Installing(tag) => format!("Downloading and installing {tag}…"),
         State::Available(tag) => {
             if is_newer(CURRENT, tag) {
                 format!("Update available: {tag} (you have v{CURRENT})")
@@ -155,6 +254,21 @@ mod tests {
         assert_eq!(parse_tag("{}"), None);
         assert_eq!(parse_tag(r#"{"tag_name":""}"#), None);
         assert_eq!(parse_tag("not json"), None);
+    }
+
+    #[test]
+    fn parses_asset_download_urls() {
+        let body = r#"{"tag_name":"v1.0.0","assets":[{"name":"mpc-app_1.0.0_x64_en-US.msi","browser_download_url":"https://github.com/x/y/releases/download/v1.0.0/mpc-app_1.0.0_x64_en-US.msi"},{"name":"mpc-app_1.0.0_amd64.deb","browser_download_url":"https://github.com/x/y/releases/download/v1.0.0/mpc-app_1.0.0_amd64.deb"}]}"#;
+        let assets = parse_assets(body);
+        assert_eq!(assets.len(), 2);
+        assert!(assets[0].0.ends_with(".msi"));
+        assert!(assets[1].0.ends_with(".deb"));
+        if cfg!(windows) {
+            assert!(pick_asset(&assets).unwrap().0.ends_with(".msi"));
+        } else {
+            assert!(pick_asset(&assets).unwrap().0.ends_with(".deb"));
+        }
+        assert!(pick_asset(&[]).is_none());
     }
 
     #[test]

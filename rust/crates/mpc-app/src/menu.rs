@@ -102,6 +102,8 @@ impl MenuItem {
 
 pub(crate) struct Menu {
     pub title: &'static str,
+    /// Compressed title used when the full row does not fit the window width.
+    pub short: &'static str,
     pub items: Vec<MenuItem>,
 }
 
@@ -137,6 +139,7 @@ pub(crate) fn menus(favourites: &[Favourite]) -> Vec<Menu> {
     vec![
         Menu {
             title: "File",
+            short: "File",
             items: vec![
                 MenuItem::item("Open file...", Action::OpenFile),
                 MenuItem::item("Open folder...", Action::OpenFolder),
@@ -147,6 +150,7 @@ pub(crate) fn menus(favourites: &[Favourite]) -> Vec<Menu> {
         },
         Menu {
             title: "View",
+            short: "View",
             items: vec![
                 MenuItem::item("Playlist", Action::TogglePlaylist),
                 MenuItem::item("Fullscreen", Action::ToggleFullscreen),
@@ -156,6 +160,7 @@ pub(crate) fn menus(favourites: &[Favourite]) -> Vec<Menu> {
         },
         Menu {
             title: "Play",
+            short: "Play",
             items: vec![
                 MenuItem::item("Play", Action::Play),
                 MenuItem::item("Pause", Action::Pause),
@@ -170,6 +175,7 @@ pub(crate) fn menus(favourites: &[Favourite]) -> Vec<Menu> {
         },
         Menu {
             title: "Navigate",
+            short: "Nav",
             items: vec![
                 MenuItem::item("Back 5 s", Action::SeekRelative(-5_000)),
                 MenuItem::item("Forward 5 s", Action::SeekRelative(5_000)),
@@ -185,10 +191,12 @@ pub(crate) fn menus(favourites: &[Favourite]) -> Vec<Menu> {
         },
         Menu {
             title: "Favourites",
+            short: "Fav",
             items: fav_items,
         },
         Menu {
             title: "Subtitle",
+            short: "Sub",
             items: vec![
                 MenuItem::item("Toggle (V)", Action::SubtitleToggle),
                 MenuItem::item("Cycle (C)", Action::SubtitleCycle),
@@ -198,10 +206,12 @@ pub(crate) fn menus(favourites: &[Favourite]) -> Vec<Menu> {
         },
         Menu {
             title: "Options",
+            short: "Opt",
             items: vec![MenuItem::item("Settings...", Action::OpenSettings)],
         },
         Menu {
             title: "Help",
+            short: "Help",
             items: vec![MenuItem::item("About", Action::OpenAbout)],
         },
     ]
@@ -220,13 +230,35 @@ fn title_pad(menus: &[Menu], width: usize) -> usize {
 }
 
 /// Rectangle of every menu title in the top bar, in order.
-pub(crate) fn title_rects(menus: &[Menu], width: usize) -> Vec<Rect> {
+/// True when the full menu titles do not fit `width` and the compact row is
+/// used instead (File · View · Play · Nav · Fav · Sub · Opt · Help).
+pub(crate) fn compact_titles(menus: &[Menu], width: usize) -> bool {
     let pad = title_pad(menus, width);
+    let total: usize = menus
+        .iter()
+        .map(|m| text::width_semibold(text::SIZE_MENU, m.title) + pad * 2)
+        .sum();
+    total > width
+}
+
+fn menu_label(menu: &Menu, compact: bool) -> &'static str {
+    if compact {
+        menu.short
+    } else {
+        menu.title
+    }
+}
+
+pub(crate) fn title_rects(menus: &[Menu], width: usize) -> Vec<Rect> {
+    let compact = compact_titles(menus, width);
+    let pad = title_pad(menus, width)
+        .min(if compact { 7 } else { 12 })
+        .max(2);
     let mut x = 0usize;
     menus
         .iter()
         .map(|menu| {
-            let w = text::width_semibold(text::SIZE_MENU, menu.title) + pad * 2;
+            let w = text::width_semibold(text::SIZE_MENU, menu_label(menu, compact)) + pad * 2;
             let visible = w.min(width.saturating_sub(x));
             let rect = Rect::new(x, 0, visible, MENU_H);
             x = (x + w).min(width);
@@ -432,6 +464,7 @@ pub(crate) fn draw_bar(
     canvas.fill(0, 0, width, MENU_H, MENU_BG());
     canvas.fill(0, MENU_H - 1, width, 1, BORDER());
     let rects = title_rects(menus, width);
+    let compact = compact_titles(menus, width);
     for (index, menu) in menus.iter().enumerate() {
         let Some(rect) = rects.get(index).copied() else {
             continue;
@@ -446,7 +479,8 @@ pub(crate) fn draw_bar(
         } else if hovered {
             canvas.fill(rect.x, rect.y, rect.w, rect.h - 1, HOVER());
         }
-        let tw = text::width_semibold(text::SIZE_MENU, menu.title);
+        let label = menu_label(menu, compact);
+        let tw = text::width_semibold(text::SIZE_MENU, label);
         let tx = rect.x + rect.w.saturating_sub(tw) / 2;
         let ty = text::center_y(0, MENU_H - 1, text::SIZE_MENU);
         text::draw_semibold(
@@ -455,7 +489,7 @@ pub(crate) fn draw_bar(
             ty,
             text::SIZE_MENU,
             if active { WHITE() } else { TEXT() },
-            menu.title,
+            label,
         );
     }
 }

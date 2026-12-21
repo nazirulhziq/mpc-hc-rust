@@ -13,12 +13,14 @@ use std::sync::{Arc, Mutex};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 
 use crate::{
-    choose_output_config, AudioError, AudioSink, DeviceRange, OutputFormat, SampleRing, SinkConfig,
+    choose_output_config, AudioError, AudioSink, DeviceRange, Gain, OutputFormat, SampleRing,
+    SinkConfig,
 };
 
 /// A running output stream feeding from a [`SampleRing`].
 pub struct CpalSink {
     ring: Arc<Mutex<SampleRing>>,
+    gain: Arc<Gain>,
     stream: cpal::Stream,
     paused: AtomicBool,
     config: SinkConfig,
@@ -79,10 +81,17 @@ impl CpalSink {
             buffer_size: cpal::BufferSize::Default,
         };
 
+        let gain = Arc::new(Gain::default());
         let stream = match config.format {
-            OutputFormat::F32 => build_stream::<f32>(device, &stream_config, Arc::clone(&ring))?,
-            OutputFormat::I16 => build_stream::<i16>(device, &stream_config, Arc::clone(&ring))?,
-            OutputFormat::U16 => build_stream::<u16>(device, &stream_config, Arc::clone(&ring))?,
+            OutputFormat::F32 => {
+                build_stream::<f32>(device, &stream_config, Arc::clone(&ring), Arc::clone(&gain))?
+            }
+            OutputFormat::I16 => {
+                build_stream::<i16>(device, &stream_config, Arc::clone(&ring), Arc::clone(&gain))?
+            }
+            OutputFormat::U16 => {
+                build_stream::<u16>(device, &stream_config, Arc::clone(&ring), Arc::clone(&gain))?
+            }
         };
 
         stream
@@ -91,6 +100,7 @@ impl CpalSink {
 
         Ok(CpalSink {
             ring,
+            gain,
             stream,
             paused: AtomicBool::new(false),
             config,
@@ -156,8 +166,10 @@ fn build_stream<T: FromSampleValue + Send + 'static>(
     device: &cpal::Device,
     config: &cpal::StreamConfig,
     ring: Arc<Mutex<SampleRing>>,
+    gain: Arc<Gain>,
 ) -> Result<cpal::Stream, AudioError> {
     let mut scratch: Vec<f32> = Vec::new();
+    let mut current = 1.0f32;
     device
         .build_output_stream(
             config,
@@ -167,9 +179,16 @@ fn build_stream<T: FromSampleValue + Send + 'static>(
                     let mut r = ring.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
                     r.pop_into(&mut scratch)
                 };
+                // Smooth per-sample ramp towards the live target: a mute click
+                // lands within a few milliseconds and never pops.
+                let target = gain.target();
                 for (index, out) in data.iter_mut().enumerate() {
+                    current += (target - current) * 0.02;
+                    if (target - current).abs() < 1e-4 {
+                        current = target;
+                    }
                     let sample = if index < n { scratch[index] } else { 0.0 };
-                    *out = T::from_sample_value(sample);
+                    *out = T::from_sample_value(sample * current);
                 }
             },
             |err| {
@@ -181,6 +200,10 @@ fn build_stream<T: FromSampleValue + Send + 'static>(
 }
 
 impl AudioSink for CpalSink {
+    fn gain(&self) -> Option<Arc<Gain>> {
+        Some(Arc::clone(&self.gain))
+    }
+
     fn queue(&self, samples: &[f32]) -> usize {
         self.ring
             .lock()

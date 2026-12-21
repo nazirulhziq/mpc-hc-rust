@@ -31,6 +31,7 @@ pub(crate) enum Icon {
     Rewind,
     FastForward,
     StepFrame,
+    #[allow(dead_code)]
     OpenFolder,
     /// Speaker with three arcs (full volume).
     Volume,

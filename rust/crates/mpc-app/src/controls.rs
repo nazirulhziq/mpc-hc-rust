@@ -308,14 +308,21 @@ impl App {
 
     pub(super) fn set_volume(&mut self, volume: i32) {
         self.player.set_volume(volume);
-        self.volume.store(self.player.volume(), Ordering::Relaxed);
-        self.chrome.settings.volume = self.player.volume();
+        let v = self.player.volume();
+        self.volume.store(v, Ordering::Relaxed);
+        self.chrome.settings.volume = v;
+        if let Some(g) = &self.sink_gain {
+            g.volume.store(v, Ordering::Relaxed);
+        }
     }
 
     pub(super) fn toggle_mute(&mut self) {
         self.player.toggle_mute();
-        self.muted
-            .store(i32::from(self.player.is_muted()), Ordering::Relaxed);
+        let m = i32::from(self.player.is_muted());
+        self.muted.store(m, Ordering::Relaxed);
+        if let Some(g) = &self.sink_gain {
+            g.muted.store(m, Ordering::Relaxed);
+        }
     }
 
     pub(super) fn change_rate(&mut self, rate: f64, now: i64) {
@@ -524,15 +531,18 @@ impl App {
                 self.request_redraw();
             }
             PanelHit::CheckUpdate => {
-                let available = matches!(
-                    &self.chrome.update,
+                let available = match &self.chrome.update {
                     crate::update::State::Available(tag)
-                        if crate::update::is_newer(crate::update::CURRENT, tag)
-                );
-                if available {
-                    crate::update::open_url(crate::update::RELEASES_URL);
-                } else {
-                    self.start_update_check();
+                        if crate::update::is_newer(crate::update::CURRENT, tag) =>
+                    {
+                        Some(tag.clone())
+                    }
+                    _ => None,
+                };
+                match available {
+                    // Seamless: download the installer and run it, no browser.
+                    Some(tag) => self.start_update_install(tag),
+                    None => self.start_update_check(),
                 }
             }
         }

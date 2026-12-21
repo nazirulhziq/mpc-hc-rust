@@ -361,7 +361,47 @@ impl SampleRing {
 }
 
 /// Something the player can queue decoded audio into.
+/// Live output gain shared with the device callback. Volume/mute changes are
+/// read on every callback, so muting is immediate instead of waiting for the
+/// queued samples to drain.
+#[derive(Debug)]
+pub struct Gain {
+    /// Volume in percent (0..=100).
+    pub volume: std::sync::atomic::AtomicI32,
+    /// Non-zero when muted.
+    pub muted: std::sync::atomic::AtomicI32,
+}
+
+impl Default for Gain {
+    fn default() -> Self {
+        Self {
+            volume: std::sync::atomic::AtomicI32::new(100),
+            muted: std::sync::atomic::AtomicI32::new(0),
+        }
+    }
+}
+
+impl Gain {
+    /// Linear gain (0.0..=1.0) for the current volume / mute state.
+    pub fn target(&self) -> f32 {
+        if self.muted.load(std::sync::atomic::Ordering::Relaxed) != 0 {
+            0.0
+        } else {
+            (self
+                .volume
+                .load(std::sync::atomic::Ordering::Relaxed)
+                .clamp(0, 100) as f32)
+                / 100.0
+        }
+    }
+}
+
 pub trait AudioSink {
+    /// Live gain handle applied in the device callback (None: sink applies the
+    /// volume itself when queueing, like the null sink).
+    fn gain(&self) -> Option<std::sync::Arc<Gain>> {
+        None
+    }
     /// Queue interleaved samples; returns how many were accepted.
     fn queue(&self, samples: &[f32]) -> usize;
     /// Drop everything queued.

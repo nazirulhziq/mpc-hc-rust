@@ -81,6 +81,7 @@ impl Sidecars {
         &self.text
     }
 
+    #[allow(dead_code)]
     pub(crate) fn title_suffix(&self) -> String {
         self.file()
             .and_then(Path::file_name)

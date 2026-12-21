@@ -1314,7 +1314,7 @@ checksum = "68354c5c6bd36d73ff3feceb05efa59b6acb7626617f4962be322a825e61f79a"
 
 [[package]]
 name = "mpc-app"
-version = "0.7.0"
+version = "0.8.1"
 dependencies = [
  "ab_glyph",
  "chrono",
@@ -1334,25 +1334,25 @@ dependencies = [
 
 [[package]]
 name = "mpc-audio"
-version = "0.7.0"
+version = "0.8.1"
 dependencies = [
  "cpal",
 ]
 
 [[package]]
 name = "mpc-clock"
-version = "0.7.0"
+version = "0.8.1"
 dependencies = [
  "mpc-core",
 ]
 
 [[package]]
 name = "mpc-core"
-version = "0.7.0"
+version = "0.8.1"
 
 [[package]]
 name = "mpc-media"
-version = "0.7.0"
+version = "0.8.1"
 dependencies = [
  "ffmpeg-next",
  "mpc-core",
@@ -1361,7 +1361,7 @@ dependencies = [
 
 [[package]]
 name = "mpc-player"
-version = "0.7.0"
+version = "0.8.1"
 dependencies = [
  "mpc-clock",
  "mpc-core",
@@ -1369,7 +1369,7 @@ dependencies = [
 
 [[package]]
 name = "mpc-subtitle"
-version = "0.7.0"
+version = "0.8.1"
 
 [[package]]
 name = "ndk"
