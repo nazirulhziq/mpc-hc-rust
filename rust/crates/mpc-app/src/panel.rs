@@ -1,16 +1,18 @@
-//! In-window Settings and About panels drawn over the video with the
-//! bitmap font (pure geometry + state, unit-tested without a window).
+//! In-window Settings and About panels drawn over the video with the scalable
+//! text and vector icons (pure geometry + state, unit-tested without a window).
 
 use crate::chrome::{draw_button, Rect, ACCENT, BORDER, HOVER, PANEL_BG, TEXT, WHITE};
-use crate::font::Canvas;
+use crate::icons::{self, Icon};
+use crate::text::{self, Canvas};
 
 const PAD: usize = 16;
-const ROW_H: usize = 26;
-const TITLE_H: usize = 30;
+const ROW_H: usize = 30;
+const TITLE_H: usize = 36;
 const BORDER_W: usize = 1;
 const MIN_W: usize = 200;
 const MIN_H: usize = 130;
 const ABOUT_LOGO: usize = 48;
+const TITLE_ICON: usize = 18;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PanelKind {
@@ -78,8 +80,8 @@ pub(crate) enum PanelHit {
 
 fn desired_size(kind: PanelKind) -> (usize, usize) {
     match kind {
-        PanelKind::Settings => (380, TITLE_H + ROW_H * 3 + 44),
-        PanelKind::About => (400, TITLE_H + 96 + 56),
+        PanelKind::Settings => (400, TITLE_H + ROW_H * 3 + 56),
+        PanelKind::About => (420, TITLE_H + 96 + 64),
     }
 }
 
@@ -103,10 +105,10 @@ struct SettingsRows {
 }
 
 fn close_rect(p: Rect) -> Rect {
-    let w = 64.min(p.w.saturating_sub(PAD * 2));
+    let w = 76.min(p.w.saturating_sub(PAD * 2));
     let x = p.right().saturating_sub(PAD + w);
-    let y = p.bottom().saturating_sub(PAD + 26);
-    Rect::new(x, y, w, 22)
+    let y = p.bottom().saturating_sub(PAD + 28);
+    Rect::new(x, y, w, 28)
 }
 
 fn settings_rows(p: Rect) -> SettingsRows {
@@ -114,12 +116,14 @@ fn settings_rows(p: Rect) -> SettingsRows {
     let right = p.right().saturating_sub(PAD);
     let row_w = p.w.saturating_sub(PAD * 2);
     let mut y = p.y + TITLE_H;
-    let step_w = 24usize;
+    let step_w = 28usize;
+    let step_h = 24usize;
+    let step_y = y + (ROW_H - step_h) / 2;
 
     let plus_x = right.saturating_sub(step_w);
     let minus_x = plus_x.saturating_sub(6 + step_w);
-    let volume_down = Rect::new(minus_x, y + 2, step_w, 20);
-    let volume_up = Rect::new(plus_x, y + 2, step_w, 20);
+    let volume_down = Rect::new(minus_x, step_y, step_w, step_h);
+    let volume_up = Rect::new(plus_x, step_y, step_w, step_h);
     y += ROW_H;
     let fullscreen = Rect::new(left, y, row_w, ROW_H);
     y += ROW_H;
@@ -190,7 +194,23 @@ fn draw_settings(
     cursor: Option<(f64, f64)>,
 ) {
     frame(canvas, p);
-    canvas.text(p.x + PAD, p.y + (TITLE_H - 14) / 2, "Settings", 2, TEXT);
+    let title_y = text::center_y(p.y, TITLE_H - 4, text::SIZE_TITLE);
+    icons::draw(
+        canvas,
+        Icon::Settings,
+        p.x + PAD,
+        title_y.saturating_sub(1),
+        TITLE_ICON,
+        ACCENT,
+    );
+    text::draw_semibold(
+        canvas,
+        p.x + PAD + TITLE_ICON + 8,
+        title_y,
+        text::SIZE_TITLE,
+        TEXT,
+        "Settings",
+    );
     canvas.fill(
         p.x + PAD,
         p.y + TITLE_H - 4,
@@ -201,9 +221,10 @@ fn draw_settings(
     let rows = settings_rows(p);
     let hovered = |r: Rect| cursor.is_some_and(|(x, y)| r.contains(x, y));
 
-    let volume_y = p.y + TITLE_H + (ROW_H - 7) / 2;
+    let size = text::SIZE_PANEL;
+    let volume_y = text::center_y(p.y + TITLE_H, ROW_H, size);
     let volume_label = format!("Volume: {}", settings.volume.clamp(0, 100));
-    canvas.text(p.x + PAD, volume_y, &volume_label, 1, TEXT);
+    text::draw(canvas, p.x + PAD, volume_y, size, TEXT, &volume_label);
     draw_button(
         canvas,
         rows.volume_down,
@@ -229,7 +250,8 @@ fn draw_settings(
             canvas.fill(row.x, row.y, row.w, row.h, HOVER);
         }
         let text = checkbox_label(on, label);
-        canvas.text(row.x + 2, row.y + (ROW_H - 7) / 2, &text, 1, TEXT);
+        let ty = text::center_y(row.y, ROW_H, size);
+        text::draw(canvas, row.x + 4, ty, size, TEXT, &text);
     }
 
     draw_button(canvas, rows.close, "Close", hovered(rows.close), TEXT);
@@ -237,7 +259,8 @@ fn draw_settings(
 
 fn draw_about(canvas: &mut Canvas<'_>, p: Rect, cursor: Option<(f64, f64)>) {
     frame(canvas, p);
-    canvas.text(p.x + PAD, p.y + (TITLE_H - 14) / 2, "About", 2, TEXT);
+    let title_y = text::center_y(p.y, TITLE_H - 4, text::SIZE_TITLE);
+    text::draw_semibold(canvas, p.x + PAD, title_y, text::SIZE_TITLE, TEXT, "About");
     canvas.fill(
         p.x + PAD,
         p.y + TITLE_H - 4,
@@ -252,10 +275,26 @@ fn draw_about(canvas: &mut Canvas<'_>, p: Rect, cursor: Option<(f64, f64)>) {
 
     let text_x = logo_x + ABOUT_LOGO * scale + PAD;
     let text_y = logo_y + 4;
-    canvas.text(text_x, text_y, "MPC-HC Rust", 2, WHITE);
+    text::draw_semibold(
+        canvas,
+        text_x,
+        text_y,
+        text::SIZE_TITLE,
+        WHITE,
+        "MPC-HC Rust",
+    );
     let version = format!("Version {}", env!("CARGO_PKG_VERSION"));
-    canvas.text(text_x, text_y + 26, &version, 1, TEXT);
-    canvas.text(text_x, text_y + 40, "Rust rewrite", 1, TEXT);
+    let body = text::SIZE_PANEL;
+    let step = text::line_height(body) + 6;
+    text::draw(canvas, text_x, text_y + 26, body, TEXT, &version);
+    text::draw(
+        canvas,
+        text_x,
+        text_y + 26 + step,
+        body,
+        TEXT,
+        "Rust rewrite",
+    );
 
     let close = close_rect(p);
     let hovered = cursor.is_some_and(|(x, y)| close.contains(x, y));

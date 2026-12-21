@@ -1,7 +1,8 @@
 use std::path::{Path, PathBuf};
 
 use crate::chrome::Rect;
-use crate::font::{Canvas, GLYPH_WIDTH};
+use crate::icons::{self, Icon};
+use crate::text::{self, Canvas};
 
 #[derive(Clone, Copy)]
 pub(crate) enum Direction {
@@ -46,35 +47,65 @@ impl Playlist {
         if !self.visible {
             return;
         }
-        const SCALE: usize = 2;
-        const PAD: usize = 8;
-        const ROW: usize = 22;
+        const PAD: usize = 10;
+        const ROW: usize = 26;
+        const HEADER: usize = 22;
+        const TITLE_ICON: usize = 16;
+        let size = text::SIZE_PLAYLIST;
         let width = area.w.saturating_sub(PAD * 2).min(480);
-        let count = (area.h / 2).saturating_sub(PAD * 3) / ROW;
+        let count = area.h.saturating_sub(PAD * 2 + HEADER + PAD) / ROW;
         let count = count.min(self.paths.len());
         if width <= PAD * 2 || count == 0 {
             return;
         }
         let first = (self.current + 1).saturating_sub(count);
-        let max_chars = (width - PAD * 2) / (GLYPH_WIDTH * SCALE);
         let base_x = area.x + PAD;
         let base_y = area.y + PAD;
-        canvas.shade(base_x, base_y, width, PAD * 2 + count * ROW);
+        canvas.shade(base_x, base_y, width, PAD * 2 + HEADER + count * ROW);
+        icons::draw(
+            canvas,
+            Icon::Playlist,
+            base_x + PAD,
+            base_y + PAD,
+            TITLE_ICON,
+            0xb9c0cc,
+        );
+        let text_x = base_x + PAD + TITLE_ICON + 8;
+        let text_w = width.saturating_sub((text_x - base_x) + PAD);
+        let text_y = base_y + PAD + TITLE_ICON.saturating_sub(text::line_height(size)) / 2;
+        text::draw_clipped(
+            canvas,
+            text_x,
+            text_y,
+            size,
+            0xb9c0cc,
+            &format!("Playlist ({})", self.paths.len()),
+            text_w,
+        );
         for i in first..first + count {
-            let y = base_y + PAD + (i - first) * ROW;
+            let y = base_y + PAD + HEADER + (i - first) * ROW;
             let path = self.path(i);
             let name = path
                 .file_name()
                 .unwrap_or(path.as_os_str())
                 .to_string_lossy();
-            let label: String = name.chars().take(max_chars).collect();
+            let label = text::fit(&name, width.saturating_sub(PAD * 2), size);
             let color = if i == self.current {
                 canvas.fill(base_x, y, width, ROW, 0x245578);
                 0xffffff
             } else {
                 0xd8d8d8
             };
-            canvas.text(base_x + PAD, y + 4, &label, SCALE, color);
+            let ty = text::center_y(y, ROW, size);
+            text::draw_clipped(
+                canvas,
+                base_x + PAD,
+                ty,
+                size,
+                color,
+                &label,
+                width.saturating_sub(PAD * 2),
+            );
         }
     }
 }
