@@ -413,11 +413,11 @@ fn draw_frame(canvas: &mut Canvas<'_>, frame: Rect) {
     if frame.w == 0 || frame.h == 0 {
         return;
     }
-    canvas.fill(frame.x, frame.y, frame.w, frame.h, DROPDOWN_BG);
-    canvas.fill(frame.x, frame.y, frame.w, 1, DROPDOWN_BORDER);
-    canvas.fill(frame.x, frame.bottom() - 1, frame.w, 1, DROPDOWN_BORDER);
-    canvas.fill(frame.x, frame.y, 1, frame.h, DROPDOWN_BORDER);
-    canvas.fill(frame.right() - 1, frame.y, 1, frame.h, DROPDOWN_BORDER);
+    canvas.fill(frame.x, frame.y, frame.w, frame.h, DROPDOWN_BG());
+    canvas.fill(frame.x, frame.y, frame.w, 1, DROPDOWN_BORDER());
+    canvas.fill(frame.x, frame.bottom() - 1, frame.w, 1, DROPDOWN_BORDER());
+    canvas.fill(frame.x, frame.y, 1, frame.h, DROPDOWN_BORDER());
+    canvas.fill(frame.right() - 1, frame.y, 1, frame.h, DROPDOWN_BORDER());
 }
 
 fn draw_check(canvas: &mut Canvas<'_>, x: usize, y: usize, color: u32) {
@@ -443,19 +443,25 @@ fn draw_row(canvas: &mut Canvas<'_>, item: &Item, rect: Rect, highlighted: bool)
     }
     if matches!(item.kind, ItemKind::Separator) {
         let y = rect.y + rect.h / 2;
-        canvas.fill(rect.x + 6, y, rect.w.saturating_sub(12), 1, BORDER);
+        canvas.fill(rect.x + 6, y, rect.w.saturating_sub(12), 1, BORDER());
         return;
     }
     let disabled = matches!(item.kind, ItemKind::Disabled);
     let color = if highlighted {
-        WHITE
+        WHITE()
     } else if disabled {
         DISABLED_TEXT
     } else {
-        TEXT
+        TEXT()
     };
     if highlighted {
-        canvas.fill(rect.x + 1, rect.y, rect.w.saturating_sub(2), rect.h, ACCENT);
+        canvas.fill(
+            rect.x + 1,
+            rect.y,
+            rect.w.saturating_sub(2),
+            rect.h,
+            ACCENT(),
+        );
     }
     let size = text::SIZE_MENU;
     let ty = text::center_y(rect.y, rect.h, size);

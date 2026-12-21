@@ -32,6 +32,10 @@ pub(crate) struct Settings {
     /// Check GitHub for a newer release on startup (and pop the About panel
     /// with the version when one exists).
     pub auto_update: bool,
+    /// Colour theme (Settings → Appearance).
+    pub theme: crate::theme::Theme,
+    /// Accent colour (Settings → Appearance).
+    pub accent: crate::theme::Accent,
 }
 
 impl Default for Settings {
@@ -41,6 +45,8 @@ impl Default for Settings {
             fullscreen_on_start: false,
             subtitles_visible: true,
             auto_update: true,
+            theme: crate::theme::Theme::Dark,
+            accent: crate::theme::Accent::Blue,
         }
     }
 }
@@ -49,11 +55,13 @@ impl Settings {
     /// Dummy persist: logs the values that a real settings store would keep.
     pub(crate) fn persist(&self) {
         crate::diagnostics::write(format_args!(
-            "mpc-app: settings saved volume={} fullscreen_on_start={} subtitles_visible={} auto_update={}",
+            "mpc-app: settings saved volume={} fullscreen_on_start={} subtitles_visible={} auto_update={} theme={} accent={}",
             self.volume.clamp(0, 100),
             self.fullscreen_on_start,
             self.subtitles_visible,
-            self.auto_update
+            self.auto_update,
+            self.theme.label(),
+            self.accent.label()
         ));
     }
 }
@@ -86,6 +94,10 @@ pub(crate) enum PanelHit {
     ToggleSubtitles,
     /// `[ ] Check for updates automatically` row in Settings.
     ToggleAutoUpdate,
+    /// Next colour theme in the Settings → Appearance row.
+    CycleTheme,
+    /// Next accent colour.
+    CycleAccent,
     /// "Check for updates" button in About (or "Download …" when an update
     /// is available — the handler opens the release page then).
     CheckUpdate,
@@ -93,7 +105,7 @@ pub(crate) enum PanelHit {
 
 fn desired_size(kind: PanelKind) -> (usize, usize) {
     match kind {
-        PanelKind::Settings => (400, TITLE_H + ROW_H * 4 + 56),
+        PanelKind::Settings => (400, TITLE_H + ROW_H * 6 + 56),
         PanelKind::About => (420, TITLE_H + 96 + 64),
         PanelKind::Properties => (400, TITLE_H + ROW_H * 5 + 56),
     }
@@ -123,6 +135,8 @@ struct SettingsRows {
     fullscreen: Rect,
     subtitles: Rect,
     auto_update: Rect,
+    theme: Rect,
+    accent: Rect,
     close: Rect,
 }
 
@@ -152,12 +166,18 @@ fn settings_rows(p: Rect) -> SettingsRows {
     let subtitles = Rect::new(left, y, row_w, ROW_H);
     y += ROW_H;
     let auto_update = Rect::new(left, y, row_w, ROW_H);
+    y += ROW_H;
+    let theme = Rect::new(left, y, row_w, ROW_H);
+    y += ROW_H;
+    let accent = Rect::new(left, y, row_w, ROW_H);
     SettingsRows {
         volume_down,
         volume_up,
         fullscreen,
         subtitles,
         auto_update,
+        theme,
+        accent,
         close: close_rect(p),
     }
 }
@@ -194,6 +214,10 @@ pub(crate) fn hit(
                 Some(PanelHit::ToggleSubtitles)
             } else if rows.auto_update.contains(x, y) {
                 Some(PanelHit::ToggleAutoUpdate)
+            } else if rows.theme.contains(x, y) {
+                Some(PanelHit::CycleTheme)
+            } else if rows.accent.contains(x, y) {
+                Some(PanelHit::CycleAccent)
             } else {
                 None
             }
@@ -212,11 +236,11 @@ pub(crate) fn hit(
 }
 
 fn frame(canvas: &mut Canvas<'_>, p: Rect) {
-    canvas.fill(p.x, p.y, p.w, p.h, PANEL_BG);
-    canvas.fill(p.x, p.y, p.w, BORDER_W, ACCENT);
-    canvas.fill(p.x, p.bottom() - BORDER_W, p.w, BORDER_W, BORDER);
-    canvas.fill(p.x, p.y, BORDER_W, p.h, BORDER);
-    canvas.fill(p.right() - BORDER_W, p.y, BORDER_W, p.h, BORDER);
+    canvas.fill(p.x, p.y, p.w, p.h, PANEL_BG());
+    canvas.fill(p.x, p.y, p.w, BORDER_W, ACCENT());
+    canvas.fill(p.x, p.bottom() - BORDER_W, p.w, BORDER_W, BORDER());
+    canvas.fill(p.x, p.y, BORDER_W, p.h, BORDER());
+    canvas.fill(p.right() - BORDER_W, p.y, BORDER_W, p.h, BORDER());
 }
 
 fn checkbox_label(on: bool, label: &str) -> String {
@@ -237,14 +261,14 @@ fn draw_settings(
         p.x + PAD,
         title_y.saturating_sub(1),
         TITLE_ICON,
-        ACCENT,
+        ACCENT(),
     );
     text::draw_semibold(
         canvas,
         p.x + PAD + TITLE_ICON + 8,
         title_y,
         text::SIZE_TITLE,
-        TEXT,
+        TEXT(),
         "Settings",
     );
     canvas.fill(
@@ -252,7 +276,7 @@ fn draw_settings(
         p.y + TITLE_H - 4,
         p.w.saturating_sub(PAD * 2),
         1,
-        BORDER,
+        BORDER(),
     );
     let rows = settings_rows(p);
     let hovered = |r: Rect| cursor.is_some_and(|(x, y)| r.contains(x, y));
@@ -260,15 +284,15 @@ fn draw_settings(
     let size = text::SIZE_PANEL;
     let volume_y = text::center_y(p.y + TITLE_H, ROW_H, size);
     let volume_label = format!("Volume: {}", settings.volume.clamp(0, 100));
-    text::draw(canvas, p.x + PAD, volume_y, size, TEXT, &volume_label);
+    text::draw(canvas, p.x + PAD, volume_y, size, TEXT(), &volume_label);
     draw_button(
         canvas,
         rows.volume_down,
         "-",
         hovered(rows.volume_down),
-        TEXT,
+        TEXT(),
     );
-    draw_button(canvas, rows.volume_up, "+", hovered(rows.volume_up), TEXT);
+    draw_button(canvas, rows.volume_up, "+", hovered(rows.volume_up), TEXT());
 
     for (row, on, label) in [
         (
@@ -288,14 +312,42 @@ fn draw_settings(
         ),
     ] {
         if hovered(row) {
-            canvas.fill(row.x, row.y, row.w, row.h, HOVER);
+            canvas.fill(row.x, row.y, row.w, row.h, HOVER());
         }
         let text = checkbox_label(on, label);
         let ty = text::center_y(row.y, ROW_H, size);
-        text::draw(canvas, row.x + 4, ty, size, TEXT, &text);
+        text::draw(canvas, row.x + 4, ty, size, TEXT(), &text);
     }
 
-    draw_button(canvas, rows.close, "Close", hovered(rows.close), TEXT);
+    for (row, text) in [
+        (
+            rows.theme,
+            format!("Theme: {}   (click to change)", settings.theme.label()),
+        ),
+        (
+            rows.accent,
+            format!("Accent: {}   (click to change)", settings.accent.label()),
+        ),
+    ] {
+        if hovered(row) {
+            canvas.fill(row.x, row.y, row.w, row.h, HOVER());
+        }
+        let ty = text::center_y(row.y, ROW_H, size);
+        let line = text::fit(&text, row.w.saturating_sub(8), size);
+        text::draw(canvas, row.x + 4, ty, size, TEXT(), &line);
+        // Swatch of the accent next to the label.
+        if row == rows.accent {
+            let sw = 12;
+            let sx = row.right().saturating_sub(sw + 8);
+            let sy = row.y + (row.h.saturating_sub(sw)) / 2;
+            icons::fill_rounded(canvas, sx, sy, sw, sw, 3.0, ACCENT());
+        }
+    }
+    // App icon preview in the footer, beside Close.
+    let logo_y = p.bottom().saturating_sub(PAD + 40);
+    crate::idle::draw_logo(canvas, p.x + PAD, logo_y, 1, PANEL_BG());
+
+    draw_button(canvas, rows.close, "Close", hovered(rows.close), TEXT());
 }
 
 fn draw_about(
@@ -306,18 +358,25 @@ fn draw_about(
 ) {
     frame(canvas, p);
     let title_y = text::center_y(p.y, TITLE_H - 4, text::SIZE_TITLE);
-    text::draw_semibold(canvas, p.x + PAD, title_y, text::SIZE_TITLE, TEXT, "About");
+    text::draw_semibold(
+        canvas,
+        p.x + PAD,
+        title_y,
+        text::SIZE_TITLE,
+        TEXT(),
+        "About",
+    );
     canvas.fill(
         p.x + PAD,
         p.y + TITLE_H - 4,
         p.w.saturating_sub(PAD * 2),
         1,
-        BORDER,
+        BORDER(),
     );
     let scale = about_logo_scale(p);
     let logo_x = p.x + PAD;
     let logo_y = p.y + TITLE_H + 4;
-    crate::idle::draw_logo(canvas, logo_x, logo_y, scale, PANEL_BG);
+    crate::idle::draw_logo(canvas, logo_x, logo_y, scale, PANEL_BG());
 
     let text_x = logo_x + ABOUT_LOGO * scale + PAD;
     let text_y = logo_y + 4;
@@ -326,19 +385,19 @@ fn draw_about(
         text_x,
         text_y,
         text::SIZE_TITLE,
-        WHITE,
+        WHITE(),
         "MPC-HC Rust",
     );
     let version = format!("Version {}", env!("CARGO_PKG_VERSION"));
     let body = text::SIZE_PANEL;
     let step = text::line_height(body) + 6;
-    text::draw(canvas, text_x, text_y + 26, body, TEXT, &version);
+    text::draw(canvas, text_x, text_y + 26, body, TEXT(), &version);
     text::draw(
         canvas,
         text_x,
         text_y + 26 + step,
         body,
-        TEXT,
+        TEXT(),
         "Rust rewrite",
     );
     // Update status line (also shown when something is available).
@@ -347,7 +406,7 @@ fn draw_about(
         crate::update::State::Available(tag)
             if crate::update::is_newer(crate::update::CURRENT, tag) =>
         {
-            ACCENT
+            ACCENT()
         }
         crate::update::State::Failed(_) => 0xd98a8a,
         _ => MUTED,
@@ -366,7 +425,7 @@ fn draw_about(
 
     let close = close_rect(p);
     let hovered = cursor.is_some_and(|(x, y)| close.contains(x, y));
-    draw_button(canvas, close, "Close", hovered, TEXT);
+    draw_button(canvas, close, "Close", hovered, TEXT());
     let check = about_update_button(p);
     if check.w > 0 {
         let available = matches!(
@@ -385,7 +444,7 @@ fn draw_about(
             check,
             &label,
             cursor.is_some_and(|(x, y)| check.contains(x, y)),
-            if available { ACCENT } else { TEXT },
+            if available { ACCENT() } else { TEXT() },
         );
     }
 }
@@ -399,13 +458,13 @@ fn draw_properties(
     frame(canvas, p);
     let title_size = text::SIZE_TITLE;
     let title_y = text::center_y(p.y, TITLE_H - 4, title_size);
-    text::draw(canvas, p.x + PAD, title_y, title_size, TEXT, "Properties");
+    text::draw(canvas, p.x + PAD, title_y, title_size, TEXT(), "Properties");
     canvas.fill(
         p.x + PAD,
         p.y + TITLE_H - 4,
         p.w.saturating_sub(PAD * 2),
         1,
-        BORDER,
+        BORDER(),
     );
     let video = view
         .video_size
@@ -439,12 +498,12 @@ fn draw_properties(
     for (label, value) in rows {
         let line = text::fit(&format!("{label}: {value}"), inner, size);
         let ty = text::center_y(y, ROW_H, size);
-        text::draw_clipped(canvas, p.x + PAD, ty, size, TEXT, &line, inner);
+        text::draw_clipped(canvas, p.x + PAD, ty, size, TEXT(), &line, inner);
         y += ROW_H;
     }
     let close = close_rect(p);
     let hovered = cursor.is_some_and(|(x, y)| close.contains(x, y));
-    draw_button(canvas, close, "Close", hovered, TEXT);
+    draw_button(canvas, close, "Close", hovered, TEXT());
 }
 
 /// Draw the open panel over a dimmed frame; returns true when something was

@@ -429,8 +429,8 @@ pub(crate) fn draw_bar(
     if width == 0 || canvas.height < MENU_H {
         return;
     }
-    canvas.fill(0, 0, width, MENU_H, MENU_BG);
-    canvas.fill(0, MENU_H - 1, width, 1, BORDER);
+    canvas.fill(0, 0, width, MENU_H, MENU_BG());
+    canvas.fill(0, MENU_H - 1, width, 1, BORDER());
     let rects = title_rects(menus, width);
     for (index, menu) in menus.iter().enumerate() {
         let Some(rect) = rects.get(index).copied() else {
@@ -442,9 +442,9 @@ pub(crate) fn draw_bar(
         let active = state.open == Some(index);
         let hovered = cursor.is_some_and(|(x, y)| !state.is_open() && rect.contains(x, y));
         if active {
-            canvas.fill(rect.x, rect.y, rect.w, rect.h - 1, ACCENT);
+            canvas.fill(rect.x, rect.y, rect.w, rect.h - 1, ACCENT());
         } else if hovered {
-            canvas.fill(rect.x, rect.y, rect.w, rect.h - 1, HOVER);
+            canvas.fill(rect.x, rect.y, rect.w, rect.h - 1, HOVER());
         }
         let tw = text::width_semibold(text::SIZE_MENU, menu.title);
         let tx = rect.x + rect.w.saturating_sub(tw) / 2;
@@ -454,7 +454,7 @@ pub(crate) fn draw_bar(
             tx,
             ty,
             text::SIZE_MENU,
-            if active { WHITE } else { TEXT },
+            if active { WHITE() } else { TEXT() },
             menu.title,
         );
     }
@@ -472,11 +472,11 @@ pub(crate) fn draw_dropdown(
     let Some(drop) = dropdown_rect(menus, index, canvas.width, canvas.height) else {
         return;
     };
-    canvas.fill(drop.x, drop.y, drop.w, drop.h, DROPDOWN_BG);
-    canvas.fill(drop.x, drop.y, drop.w, 1, DROPDOWN_BORDER);
-    canvas.fill(drop.x, drop.bottom() - 1, drop.w, 1, DROPDOWN_BORDER);
-    canvas.fill(drop.x, drop.y, 1, drop.h, DROPDOWN_BORDER);
-    canvas.fill(drop.right() - 1, drop.y, 1, drop.h, DROPDOWN_BORDER);
+    canvas.fill(drop.x, drop.y, drop.w, drop.h, DROPDOWN_BG());
+    canvas.fill(drop.x, drop.y, drop.w, 1, DROPDOWN_BORDER());
+    canvas.fill(drop.x, drop.bottom() - 1, drop.w, 1, DROPDOWN_BORDER());
+    canvas.fill(drop.x, drop.y, 1, drop.h, DROPDOWN_BORDER());
+    canvas.fill(drop.right() - 1, drop.y, 1, drop.h, DROPDOWN_BORDER());
     let rects = item_rects(menus, index, canvas.width, canvas.height);
     for (item, rect) in menus[index].items.iter().zip(rects) {
         if rect.h == 0 || rect.w == 0 {
@@ -484,20 +484,26 @@ pub(crate) fn draw_dropdown(
         }
         if item.is_separator() {
             let y = separator_y(rect);
-            canvas.fill(rect.x + 6, y, rect.w.saturating_sub(12), 1, BORDER);
+            canvas.fill(rect.x + 6, y, rect.w.saturating_sub(12), 1, BORDER());
             continue;
         }
         let hovered = !item.disabled && cursor.is_some_and(|(x, y)| rect.contains(x, y));
         if hovered {
-            canvas.fill(rect.x + 1, rect.y, rect.w.saturating_sub(2), rect.h, ACCENT);
+            canvas.fill(
+                rect.x + 1,
+                rect.y,
+                rect.w.saturating_sub(2),
+                rect.h,
+                ACCENT(),
+            );
         }
         let ty = text::center_y(rect.y, ITEM_HEIGHT, text::SIZE_PANEL);
         let color = if hovered {
-            WHITE
+            WHITE()
         } else if item.disabled {
             DISABLED_TEXT
         } else {
-            TEXT
+            TEXT()
         };
         text::draw_clipped(
             canvas,

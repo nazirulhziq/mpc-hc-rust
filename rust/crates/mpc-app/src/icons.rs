@@ -16,8 +16,10 @@ const SS: usize = 4;
 
 /// Default icon box in pixels (18-20 px reads well next to 13 px text).
 pub(crate) const ICON_PX: usize = 20;
-/// Colour for disabled toolbar controls: 45 % grey.
-pub(crate) const DISABLED: u32 = 0x737373;
+/// Colour for disabled toolbar controls (theme-aware muted grey).
+pub(crate) fn disabled() -> u32 {
+    crate::theme::current().disabled
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Icon {

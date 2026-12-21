@@ -501,6 +501,18 @@ impl App {
             PanelHit::ToggleAutoUpdate => {
                 self.chrome.settings.auto_update = !self.chrome.settings.auto_update;
             }
+            PanelHit::CycleTheme => {
+                let next = self.chrome.settings.theme.next();
+                self.chrome.settings.theme = next;
+                crate::theme::set_theme(next);
+                self.request_redraw();
+            }
+            PanelHit::CycleAccent => {
+                let next = self.chrome.settings.accent.next();
+                self.chrome.settings.accent = next;
+                crate::theme::set_accent(next);
+                self.request_redraw();
+            }
             PanelHit::CheckUpdate => {
                 let available = matches!(
                     &self.chrome.update,

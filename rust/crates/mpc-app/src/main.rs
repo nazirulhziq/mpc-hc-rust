@@ -52,6 +52,7 @@ use winit::window::{Window, WindowId};
 
 mod sidecars;
 mod subtitle_render;
+mod theme;
 mod update;
 
 use diagnostics::{report_error, write as diagnostic};
@@ -231,7 +232,12 @@ impl App {
             playlist: Playlist::default(),
             dropped: Vec::new(),
             osd: Osd::default(),
-            chrome: chrome::Chrome::default(),
+            chrome: {
+                let chrome = chrome::Chrome::default();
+                theme::set_theme(chrome.settings.theme);
+                theme::set_accent(chrome.settings.accent);
+                chrome
+            },
             exit_requested: false,
             last_title: Instant::now() - Duration::from_secs(5),
             drain: vec![0.0; 4096],

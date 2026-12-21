@@ -12,20 +12,35 @@ use crate::menu::Action;
 use crate::panel::{PanelState, Settings};
 use crate::text::{self, Canvas};
 
-pub(crate) const MENU_BG: u32 = 0x1f1f1f;
-pub(crate) const TOOLBAR_BG: u32 = 0x2b2b2b;
-pub(crate) const STATUS_BG: u32 = 0x1f1f1f;
-pub(crate) const DROPDOWN_BG: u32 = 0x2b2b2b;
-pub(crate) const PANEL_BG: u32 = 0x2b2b2b;
-pub(crate) const TEXT: u32 = 0xe6e6e6;
-pub(crate) const WHITE: u32 = 0xffffff;
-pub(crate) const ACCENT: u32 = 0x3d8bfd;
-pub(crate) const BORDER: u32 = 0x3c3c3c;
-pub(crate) const DROPDOWN_BORDER: u32 = 0x4a4a4a;
-pub(crate) const HOVER: u32 = 0x3a3a3a;
-/// Background of an engaged toolbar button (playing / paused).
-pub(crate) const ACTIVE_BG: u32 = 0x2a3f66;
-pub(crate) const TRACK_BG: u32 = 0x4a4a4a;
+// Theme colours. These read the active palette (`Theme` + `Accent` chosen in
+// Settings → Appearance) so switching the theme repaints every surface. The
+// uppercase names are kept from the const days to avoid churn at call sites.
+macro_rules! palette_color {
+    ($($name:ident => $field:ident),* $(,)?) => {
+        $(
+            #[allow(non_snake_case)]
+            pub(crate) fn $name() -> u32 {
+                crate::theme::current().$field
+            }
+        )*
+    };
+}
+
+palette_color!(
+    MENU_BG => menu_bg,
+    TOOLBAR_BG => toolbar_bg,
+    STATUS_BG => status_bg,
+    DROPDOWN_BG => dropdown_bg,
+    PANEL_BG => panel_bg,
+    TEXT => text,
+    WHITE => white,
+    ACCENT => accent,
+    BORDER => border,
+    DROPDOWN_BORDER => dropdown_border,
+    HOVER => hover,
+    ACTIVE_BG => active_bg,
+    TRACK_BG => track_bg,
+);
 
 // ---------------------------------------------------------------------------
 // Chrome metrics. Bar heights and widget boxes live in this one block so the
@@ -142,7 +157,6 @@ pub(crate) struct Buttons {
     pub fast_forward: Rect,
     pub next: Rect,
     pub step_frame: Rect,
-    pub mute: Rect,
     pub fullscreen: Rect,
 }
 
@@ -217,9 +231,6 @@ fn layout_toolbar(bar: Rect) -> ToolbarParts {
     let mut right = bar.right().saturating_sub(EDGE);
     if let Some(rect) = take_right(&mut right, x, by) {
         out.buttons.fullscreen = rect;
-    }
-    if let Some(rect) = take_right(&mut right, x, by) {
-        out.buttons.mute = rect;
     }
     // Optional widgets sit left of mute/fullscreen; place them only while the
     // seek bar still keeps a usable width in the middle of the row.
@@ -353,7 +364,6 @@ impl Layout {
                     (b.fast_forward, ToolbarHit::FastForward),
                     (b.next, ToolbarHit::Next),
                     (b.step_frame, ToolbarHit::StepFrame),
-                    (b.mute, ToolbarHit::Mute),
                     (b.fullscreen, ToolbarHit::Fullscreen),
                 ];
                 if let Some((_, hit)) = buttons.iter().find(|(rect, _)| rect.contains(x, y)) {
@@ -648,8 +658,8 @@ pub(crate) fn draw_button(
         return;
     }
     if hovered {
-        icons::fill_rounded(canvas, rect.x, rect.y, rect.w, rect.h, 4.0, HOVER);
-        canvas.fill(rect.x, rect.y, rect.w, 1, ACCENT);
+        icons::fill_rounded(canvas, rect.x, rect.y, rect.w, rect.h, 4.0, HOVER());
+        canvas.fill(rect.x, rect.y, rect.w, 1, ACCENT());
     }
     let size = text::SIZE_PANEL;
     let tw = text::width_semibold(size, label);
@@ -662,11 +672,11 @@ pub(crate) fn draw_button(
 /// action is unavailable (e.g. transport controls with no media loaded).
 fn button_color(hovered: bool, enabled: bool) -> u32 {
     if !enabled {
-        icons::DISABLED
+        icons::disabled()
     } else if hovered {
-        WHITE
+        WHITE()
     } else {
-        TEXT
+        TEXT()
     }
 }
 
@@ -686,7 +696,7 @@ fn draw_slider(
     let mid = track.y + track.h / 2;
     let bar_y = mid.saturating_sub(BAR_H / 2);
     let radius = BAR_H as f32 / 2.0;
-    icons::fill_rounded(canvas, track.x, bar_y, track.w, BAR_H, radius, TRACK_BG);
+    icons::fill_rounded(canvas, track.x, bar_y, track.w, BAR_H, radius, TRACK_BG());
     let cx = track.x_at(fraction);
     let filled = cx.saturating_sub(track.x);
     if enabled && filled > 0 {
@@ -702,9 +712,9 @@ fn draw_slider(
     }
     let radius = if active { THUMB_R + 1 } else { THUMB_R };
     let thumb = if !enabled {
-        icons::DISABLED
+        icons::disabled()
     } else if active {
-        WHITE
+        WHITE()
     } else {
         color
     };
@@ -726,10 +736,10 @@ pub(crate) fn volume_icon(volume: i32, muted: bool) -> Icon {
 }
 
 fn draw_toolbar(canvas: &mut Canvas<'_>, view: &ChromeView<'_>, bar: Rect) {
-    canvas.fill(bar.x, bar.y, bar.w, bar.h, TOOLBAR_BG);
-    canvas.fill(bar.x, bar.y, bar.w, 1, BORDER);
+    canvas.fill(bar.x, bar.y, bar.w, bar.h, TOOLBAR_BG());
+    canvas.fill(bar.x, bar.y, bar.w, 1, BORDER());
     if bar.h > 1 {
-        canvas.fill(bar.x, bar.bottom() - 1, bar.w, 1, BORDER);
+        canvas.fill(bar.x, bar.bottom() - 1, bar.w, 1, BORDER());
     }
     let b = view.layout.buttons;
     let cursor = view.state.cursor;
@@ -741,8 +751,8 @@ fn draw_toolbar(canvas: &mut Canvas<'_>, view: &ChromeView<'_>, bar: Rect) {
             return;
         }
         if hovered(rect) && enabled {
-            icons::fill_rounded(canvas, rect.x, rect.y, rect.w, rect.h, 5.0, HOVER);
-            canvas.fill(rect.x + 4, rect.y, rect.w.saturating_sub(8), 1, ACCENT);
+            icons::fill_rounded(canvas, rect.x, rect.y, rect.w, rect.h, 5.0, HOVER());
+            canvas.fill(rect.x + 4, rect.y, rect.w.saturating_sub(8), 1, ACCENT());
         }
         icons::draw_centered(canvas, icon, rect, ICON_PX, color);
     };
@@ -776,16 +786,16 @@ fn draw_toolbar(canvas: &mut Canvas<'_>, view: &ChromeView<'_>, bar: Rect) {
             continue;
         }
         if active && transport {
-            icons::fill_rounded(canvas, rect.x, rect.y, rect.w, rect.h, 5.0, ACTIVE_BG);
-            canvas.fill(rect.x + 4, rect.y, rect.w.saturating_sub(8), 1, ACCENT);
+            icons::fill_rounded(canvas, rect.x, rect.y, rect.w, rect.h, 5.0, ACTIVE_BG());
+            canvas.fill(rect.x + 4, rect.y, rect.w.saturating_sub(8), 1, ACCENT());
             canvas.fill(
                 rect.x + 4,
                 rect.bottom().saturating_sub(2),
                 rect.w.saturating_sub(8),
                 2,
-                ACCENT,
+                ACCENT(),
             );
-            icons::draw_centered(canvas, icon, rect, ICON_PX, ACCENT);
+            icons::draw_centered(canvas, icon, rect, ICON_PX, ACCENT());
         } else {
             draw(
                 canvas,
@@ -796,15 +806,6 @@ fn draw_toolbar(canvas: &mut Canvas<'_>, view: &ChromeView<'_>, bar: Rect) {
             );
         }
     }
-    // The mute button is always the speaker-with-x; the level icon lives at
-    // the start of the slider so the two never read as duplicates.
-    let mute_icon = Icon::Mute;
-    let mute_color = if view.muted {
-        ACCENT
-    } else {
-        button_color(hovered(b.mute), true)
-    };
-    draw(canvas, mute_icon, b.mute, true, mute_color);
     draw(
         canvas,
         Icon::Fullscreen,
@@ -819,7 +820,7 @@ fn draw_toolbar(canvas: &mut Canvas<'_>, view: &ChromeView<'_>, bar: Rect) {
             view.duration_ms
                 .map_or(0.0, |d| ms_to_fraction(view.position_ms, d))
         });
-        draw_slider(canvas, track, fraction, ACCENT, dragging, transport);
+        draw_slider(canvas, track, fraction, ACCENT(), dragging, transport);
     }
     if let Some(time) = view.layout.time {
         let size = text::SIZE_TOOLBAR;
@@ -833,7 +834,7 @@ fn draw_toolbar(canvas: &mut Canvas<'_>, view: &ChromeView<'_>, bar: Rect) {
             tx,
             ty,
             size,
-            if transport { TEXT } else { icons::DISABLED },
+            if transport { TEXT() } else { icons::disabled() },
             &label,
             time.right().saturating_sub(tx),
         );
@@ -844,19 +845,19 @@ fn draw_toolbar(canvas: &mut Canvas<'_>, view: &ChromeView<'_>, bar: Rect) {
         } else {
             f64::from(view.volume.clamp(0, 100)) / 100.0
         };
-        draw_slider(canvas, track, fraction, ACCENT, false, true);
+        draw_slider(canvas, track, fraction, ACCENT(), false, true);
     }
     if let Some(icon) = view.layout.volume_icon {
         let icon_kind = volume_icon(view.volume, view.muted);
-        let color = if view.muted { ACCENT } else { TEXT };
+        let color = if view.muted { ACCENT() } else { TEXT() };
         let size = ICON_PX.min(icon.w).min(icon.h);
         icons::draw_centered(canvas, icon_kind, icon, size, color);
     }
 }
 
 fn draw_status(canvas: &mut Canvas<'_>, view: &ChromeView<'_>, bar: Rect) {
-    canvas.fill(bar.x, bar.y, bar.w, bar.h, STATUS_BG);
-    canvas.fill(bar.x, bar.y, bar.w, 1, BORDER);
+    canvas.fill(bar.x, bar.y, bar.w, bar.h, STATUS_BG());
+    canvas.fill(bar.x, bar.y, bar.w, 1, BORDER());
     let text = status_text(
         view.play_state,
         view.position_ms,
@@ -871,7 +872,7 @@ fn draw_status(canvas: &mut Canvas<'_>, view: &ChromeView<'_>, bar: Rect) {
     let inner = bar.w.saturating_sub(16);
     let label = text::fit(&text, inner, size);
     let ty = text::center_y(bar.y, bar.h, size);
-    text::draw_clipped(canvas, bar.x + 8, ty, size, TEXT, &label, inner);
+    text::draw_clipped(canvas, bar.x + 8, ty, size, TEXT(), &label, inner);
 }
 
 /// Big translucent play / pause glyph centred on the video for a moment after
@@ -957,10 +958,10 @@ fn draw_seek_preview(canvas: &mut Canvas<'_>, view: &ChromeView<'_>) {
     };
     if by + box_h <= canvas.height {
         canvas.fill(bx, by, box_w, box_h, 0x0d0d0d);
-        canvas.fill(bx, by, box_w, 1, DROPDOWN_BORDER);
-        canvas.fill(bx, by + box_h - 1, box_w, 1, DROPDOWN_BORDER);
+        canvas.fill(bx, by, box_w, 1, DROPDOWN_BORDER());
+        canvas.fill(bx, by + box_h - 1, box_w, 1, DROPDOWN_BORDER());
         let ty = text::center_y(by, box_h, size);
-        text::draw(canvas, bx + 7, ty, size, TEXT, &label);
+        text::draw(canvas, bx + 7, ty, size, TEXT(), &label);
     }
     // Hover marker on the track itself.
     if !dragging && track.w > 0 {
@@ -970,7 +971,7 @@ fn draw_seek_preview(canvas: &mut Canvas<'_>, view: &ChromeView<'_>) {
             row.y + 3,
             2,
             row.h.saturating_sub(1),
-            ACCENT,
+            ACCENT(),
         );
     }
 }
@@ -1023,7 +1024,6 @@ mod tests {
             layout.buttons.fast_forward.into(),
             layout.buttons.next.into(),
             layout.buttons.step_frame.into(),
-            layout.buttons.mute.into(),
             layout.buttons.fullscreen.into(),
             layout.seek_row,
             layout.time,
@@ -1156,7 +1156,6 @@ mod tests {
             (b.fast_forward, ToolbarHit::FastForward),
             (b.next, ToolbarHit::Next),
             (b.step_frame, ToolbarHit::StepFrame),
-            (b.mute, ToolbarHit::Mute),
             (b.fullscreen, ToolbarHit::Fullscreen),
         ];
         for (index, (rect, hit)) in all.iter().enumerate() {
@@ -1183,7 +1182,6 @@ mod tests {
             b.fast_forward.x,
             b.next.x,
             b.step_frame.x,
-            b.mute.x,
             b.fullscreen.x,
         ];
         for pair in order.windows(2) {
@@ -1521,13 +1519,13 @@ mod tests {
         let seek = layout.seek.unwrap();
         let seek_band = Rect::new(seek.x, seek.y, seek.w, seek.h);
         assert!(
-            has_color(&playing, width, seek_band, ACCENT),
+            has_color(&playing, width, seek_band, ACCENT()),
             "seek bar must show the accent fill at 50 %"
         );
         let volume = layout.volume.unwrap();
         let volume_band = Rect::new(volume.x, volume.y, volume.w, volume.h);
         assert!(
-            has_color(&playing, width, volume_band, ACCENT),
+            has_color(&playing, width, volume_band, ACCENT()),
             "volume slider must show the accent fill at 100 %"
         );
         // Time label and status text render legible pixels inside their bars.
@@ -1541,8 +1539,8 @@ mod tests {
 
         // Empty state: seek bar is dimmed (no accent), volume stays usable.
         let (empty, _) = render_chrome(PlayState::Empty, 0, None);
-        assert!(!has_color(&empty, width, seek_band, ACCENT));
-        assert!(has_color(&empty, width, volume_band, ACCENT));
+        assert!(!has_color(&empty, width, seek_band, ACCENT()));
+        assert!(has_color(&empty, width, volume_band, ACCENT()));
     }
 
     #[test]
@@ -1686,7 +1684,7 @@ mod feedback_tests {
         draw(&mut canvas, &view);
         let row = b.play.bottom().saturating_sub(1);
         let x = b.play.x + b.play.w / 2;
-        assert_eq!(pixels[row * 1280 + x], ACCENT);
+        assert_eq!(pixels[row * 1280 + x], ACCENT());
         // Playing → pause button is accented, play is not.
         let mut pixels = vec![0u32; 1280 * 720];
         let view = ChromeView {
@@ -1695,9 +1693,9 @@ mod feedback_tests {
         };
         let mut canvas = Canvas::new(&mut pixels, 1280, 720);
         draw(&mut canvas, &view);
-        assert_eq!(pixels[row * 1280 + x], TOOLBAR_BG);
+        assert_eq!(pixels[row * 1280 + x], TOOLBAR_BG());
         let row = b.pause.bottom().saturating_sub(1);
         let x = b.pause.x + b.pause.w / 2;
-        assert_eq!(pixels[row * 1280 + x], ACCENT);
+        assert_eq!(pixels[row * 1280 + x], ACCENT());
     }
 }
