@@ -44,7 +44,7 @@ use mpc_player::{MediaSource, PlayState, Player, PlayerError};
 use audio::{pump_ring_into_sink, AudioPacer, PaceAction, StreamFormat};
 
 use winit::application::ApplicationHandler;
-use winit::dpi::LogicalSize;
+use winit::dpi::{LogicalPosition, LogicalSize};
 use winit::event::{ElementState, KeyEvent, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{KeyCode, PhysicalKey};
@@ -341,6 +341,11 @@ impl App {
         let chrome_h = windowed_chrome_height(&window);
         let (w, h) = window_for_aspect(vw, vh, avail_w, avail_h, chrome_h);
         let _ = window.request_inner_size(LogicalSize::new(w as f64, h as f64));
+        // Moving the window is on us: a bigger inner size grows from the old
+        // top-left corner and would push the status bar under the taskbar.
+        let (mon_w, mon_h) = monitor_logical_size(&window);
+        let (x, y) = window_origin(mon_w, mon_h, w, h);
+        window.set_outer_position(LogicalPosition::new(x as f64, y as f64));
         self.fit_pending = false;
     }
 
@@ -736,6 +741,53 @@ fn monitor_work_area(window: &Window) -> (u32, u32) {
     )
 }
 
+/// Monitor size in logical px (0,0 fallback when no monitor is known).
+fn monitor_logical_size(window: &Window) -> (u32, u32) {
+    let monitor = window
+        .current_monitor()
+        .or_else(|| window.primary_monitor());
+    let Some(monitor) = monitor else {
+        return (1280, 720);
+    };
+    let size = monitor.size();
+    let scale = monitor.scale_factor();
+    (
+        (size.width as f64 / scale).floor().max(1.0) as u32,
+        (size.height as f64 / scale).floor().max(1.0) as u32,
+    )
+}
+
+/// Logical-px allowance for the OS window frame: borders + title bar.
+const FRAME_W: u32 = 16;
+const FRAME_H: u32 = 31;
+/// Taskbar height assumed when centring (Windows default with one row).
+const TASKBAR_H: u32 = 48;
+/// Gap kept between the window frame and the monitor edges.
+const SCREEN_MARGIN: i32 = 8;
+
+/// Top-left outer position that centres an `inner_w`x`inner_h` window above the
+/// taskbar, accounting for the OS frame. Clamped so the window (frame included)
+/// never spills off the screen or under the taskbar.
+fn window_origin(mon_w: u32, mon_h: u32, inner_w: u32, inner_h: u32) -> (i32, i32) {
+    let outer_w = inner_w + FRAME_W;
+    let outer_h = inner_h + FRAME_H;
+    let work_w = mon_w.saturating_sub(SCREEN_MARGIN as u32 * 2);
+    let work_h = mon_h
+        .saturating_sub(TASKBAR_H)
+        .saturating_sub(SCREEN_MARGIN as u32 * 2);
+    let x = if outer_w >= work_w {
+        SCREEN_MARGIN
+    } else {
+        SCREEN_MARGIN + (work_w - outer_w) as i32 / 2
+    };
+    let y = if outer_h >= work_h {
+        SCREEN_MARGIN
+    } else {
+        SCREEN_MARGIN + (work_h - outer_h) as i32 / 2
+    };
+    (x, y)
+}
+
 /// Height in logical px of the windowed chrome bars (menu + toolbar + status)
 /// for the window's current size, derived from `Layout::compute` so it tracks
 /// the layout rules; falls back to a 1280x720 measurement before the window
@@ -1106,5 +1158,35 @@ mod aspect_tests {
         assert!(video.0 > 0 && video.1 > 0);
         let ratio_video = video.0 as f64 / video.1 as f64;
         assert!((ratio_video - 0.5625).abs() < 0.002);
+    }
+}
+
+#[cfg(test)]
+mod origin_tests {
+    use super::window_origin;
+
+    #[test]
+    fn fitted_window_stays_above_the_taskbar() {
+        // 16:9 clip fitted on a 1024x768 monitor: inner 889x632.
+        let (x, y) = window_origin(1024, 768, 889, 632);
+        assert!(x >= 0 && y >= 0, "origin off screen: {x},{y}");
+        assert!(x + (889 + 16) <= 1024, "window spills right: x={x}");
+        assert!(
+            y + (632 + 31) <= 768 - 48,
+            "window spills under taskbar: y={y}"
+        );
+    }
+
+    #[test]
+    fn tall_window_is_centred_horizontally_and_clamped_vertically() {
+        let (x, y) = window_origin(1920, 1080, 360, 760);
+        assert_eq!(x, 8 + (1920 - 16 - 376) / 2);
+        assert_eq!(y, 8 + (1080 - 48 - 16 - 791) / 2);
+    }
+
+    #[test]
+    fn oversize_window_keeps_the_margin() {
+        let (x, y) = window_origin(800, 600, 2000, 1500);
+        assert_eq!((x, y), (8, 8));
     }
 }
