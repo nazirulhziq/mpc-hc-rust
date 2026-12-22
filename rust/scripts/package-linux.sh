@@ -21,7 +21,9 @@ tar -czf "$DIST/mpc-app-linux-x64.tar.gz" -C "$DIST" mpc-app-linux-x64
 
 DEB="$DIST/debroot"
 mkdir -p "$DEB/DEBIAN" "$DEB/usr/lib/mpc-app/bin" "$DEB/usr/lib/mpc-app/lib" \
-         "$DEB/usr/bin" "$DEB/usr/share/applications"
+         "$DEB/usr/bin" "$DEB/usr/share/applications" \
+         "$DEB/usr/share/icons/hicolor/256x256/apps"
+cp crates/mpc-app/assets/icon-256.png "$DEB/usr/share/icons/hicolor/256x256/apps/mpc-app.png"
 cp "$STAGE/bin/mpc-app" "$DEB/usr/lib/mpc-app/bin/mpc-app"
 cp -a "$STAGE/lib/." "$DEB/usr/lib/mpc-app/lib/"
 ln -sf ../lib/mpc-app/bin/mpc-app "$DEB/usr/bin/mpc-app"
@@ -31,6 +33,7 @@ Type=Application
 Name=MPC-HC Rust
 Comment=Media player (Rust rewrite of MPC-HC)
 Exec=mpc-app %f
+Icon=mpc-app
 Terminal=false
 Categories=AudioVideo;Video;Player;
 MimeType=video/mp4;video/x-matroska;video/webm;video/mpeg;audio/mpeg;audio/flac;audio/x-wav;
