@@ -4,6 +4,8 @@
 use crate::chrome::{draw_button, Rect, ACCENT, BORDER, HOVER, PANEL_BG, TEXT, WHITE};
 use crate::icons::{self, Icon};
 use crate::text::{self, Canvas};
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
 
 const PAD: usize = 16;
 const ROW_H: usize = 30;
@@ -23,7 +25,7 @@ pub(crate) enum PanelKind {
     Properties,
 }
 
-/// Dummy-persisted settings (real settings storage lives in another task).
+/// Per-user player options.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Settings {
     pub volume: i32,
@@ -55,18 +57,121 @@ impl Default for Settings {
 }
 
 impl Settings {
-    /// Dummy persist: logs the values that a real settings store would keep.
+    fn path() -> Option<PathBuf> {
+        crate::favourites::default_store_path().map(|p| p.with_file_name("settings.conf"))
+    }
+
+    pub(crate) fn load() -> Self {
+        Self::path().map_or_else(Self::default, |p| Self::load_from(&p))
+    }
+
+    fn load_from(path: &Path) -> Self {
+        use crate::theme::{Accent, Theme};
+        let mut out = Self::default();
+        if let Ok(text) = std::fs::read_to_string(path) {
+            for (key, value) in text.lines().filter_map(|line| line.split_once('=')) {
+                match key {
+                    "volume" => {
+                        if let Ok(n) = value.parse::<i32>() {
+                            out.volume = n.clamp(0, 100);
+                        }
+                    }
+                    "fullscreen_on_start" => {
+                        if let Ok(v) = value.parse() {
+                            out.fullscreen_on_start = v;
+                        }
+                    }
+                    "subtitles_visible" => {
+                        if let Ok(v) = value.parse() {
+                            out.subtitles_visible = v;
+                        }
+                    }
+                    "auto_update" => {
+                        if let Ok(v) = value.parse() {
+                            out.auto_update = v;
+                        }
+                    }
+                    "show_status" => {
+                        if let Ok(v) = value.parse() {
+                            out.show_status = v;
+                        }
+                    }
+                    "theme" => {
+                        if let Some(v) = Theme::ALL.into_iter().find(|v| v.label() == value) {
+                            out.theme = v;
+                        }
+                    }
+                    "accent" => {
+                        if let Some(v) = Accent::ALL.into_iter().find(|v| v.label() == value) {
+                            out.accent = v;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        out
+    }
+
+    fn save_to(&self, path: &Path) -> io::Result<()> {
+        let dir = path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        std::fs::create_dir_all(dir)?;
+        let mut file = tempfile::NamedTempFile::new_in(dir)?;
+        writeln!(file, "volume={}\nfullscreen_on_start={}\nsubtitles_visible={}\nauto_update={}\ntheme={}\naccent={}\nshow_status={}", self.volume.clamp(0, 100), self.fullscreen_on_start, self.subtitles_visible, self.auto_update, self.theme.label(), self.accent.label(), self.show_status)?;
+        file.as_file().sync_all()?;
+        file.persist(path).map_err(|err| err.error)?;
+        Ok(())
+    }
+
     pub(crate) fn persist(&self) {
-        crate::diagnostics::write(format_args!(
-            "mpc-app: settings saved volume={} fullscreen_on_start={} subtitles_visible={} auto_update={} theme={} accent={} show_status={}",
-            self.volume.clamp(0, 100),
-            self.fullscreen_on_start,
-            self.subtitles_visible,
-            self.auto_update,
-            self.theme.label(),
-            self.accent.label(),
-            self.show_status
-        ));
+        if let Some(path) = Self::path() {
+            if let Err(err) = self.save_to(&path) {
+                crate::diagnostics::write(format_args!("mpc-app: could not save settings: {err}"));
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod settings_storage_tests {
+    use super::Settings;
+
+    #[test]
+    fn options_survive_reload() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("mpc-app/settings.conf");
+        let custom = Settings {
+            volume: 37,
+            fullscreen_on_start: true,
+            subtitles_visible: false,
+            auto_update: false,
+            theme: crate::theme::Theme::Classic,
+            accent: crate::theme::Accent::Amber,
+            show_status: true,
+        };
+        custom.save_to(&path).unwrap();
+        assert_eq!(Settings::load_from(&path), custom);
+        Settings::default().save_to(&path).unwrap();
+        assert_eq!(Settings::load_from(&path), Settings::default());
+    }
+
+    #[test]
+    fn malformed_settings_keep_defaults_for_invalid_fields() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.conf");
+        assert_eq!(Settings::load_from(&path), Settings::default());
+        std::fs::write(&path, "volume=400\nauto_update=false\ntheme=invalid\n").unwrap();
+        assert_eq!(
+            Settings::load_from(&path),
+            Settings {
+                volume: 100,
+                auto_update: false,
+                ..Settings::default()
+            }
+        );
     }
 }
 

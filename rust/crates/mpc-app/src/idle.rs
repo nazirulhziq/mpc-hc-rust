@@ -7,8 +7,8 @@ const LOGO_SIZE: usize = 48;
 const LOGO: &[u8; LOGO_SIZE * LOGO_SIZE * 4] = include_bytes!("../assets/mpc-hc-48.rgba");
 const ICON_SIZE: usize = 256;
 const ICON_PIXELS: &[u8; ICON_SIZE * ICON_SIZE * 4] = include_bytes!("../assets/mpc-hc-256.rgba");
-const SPLASH_W: usize = 310;
-const SPLASH_H: usize = 150;
+const SPLASH_W: usize = 480;
+const SPLASH_H: usize = 260;
 const SPLASH: &[u8; SPLASH_W * SPLASH_H * 4] = include_bytes!("../assets/splash.rgba");
 const HINT: &str = "Drop a video file here — or press O to open";
 const HINT_COLOR: u32 = 0xb9c0cc;
@@ -118,13 +118,9 @@ mod tests {
         assert_eq!(SPLASH.len(), SPLASH_W * SPLASH_H * 4);
         assert_eq!(ICON_PIXELS.len(), ICON_SIZE * ICON_SIZE * 4);
         assert_eq!(LOGO.len(), LOGO_SIZE * LOGO_SIZE * 4);
-        // The original x64 splash has real content on an opaque black background.
-        assert!(SPLASH
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .any(|px| px[..3] != [0, 0, 0]));
-        assert_eq!(&SPLASH[0..4], [0, 0, 0, 255]);
+        // The splash has real content and transparent corners.
+        assert!(SPLASH.as_chunks::<4>().0.iter().any(|px| px[3] > 0));
+        assert_eq!(&SPLASH[0..4], [0, 0, 0, 0]);
         // The window icon is fully opaque in its body.
         assert!(ICON_PIXELS.as_chunks::<4>().0.iter().any(|px| px[3] == 255));
     }

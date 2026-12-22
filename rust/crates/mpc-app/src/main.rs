@@ -207,6 +207,13 @@ impl Source {
 
 impl App {
     fn new() -> Self {
+        let chrome = chrome::Chrome::with_settings(panel::Settings::load());
+        theme::set_theme(chrome.settings.theme);
+        theme::set_accent(chrome.settings.accent);
+        let mut player = Player::new();
+        player.set_volume(chrome.settings.volume);
+        let mut subtitles = sidecars::Sidecars::default();
+        subtitles.set_enabled(chrome.settings.subtitles_visible);
         Self {
             window: None,
             context: None,
@@ -214,13 +221,13 @@ impl App {
             failed: false,
             window_ready: false,
             presented_video: false,
-            player: Player::new(),
+            player,
             video: None,
             audio: None,
             pending: None,
             current: None,
             last_pts: 0,
-            subtitles: sidecars::Sidecars::default(),
+            subtitles,
             sink: None,
             sink_gain: None,
             sink_target: None,
@@ -229,7 +236,7 @@ impl App {
             speed: audio::SpeedResampler::default(),
             pacer: AudioPacer::new(),
             ring: Arc::new(Mutex::new(SampleRing::new(RING_SAMPLES))),
-            volume: Arc::new(AtomicI32::new(100)),
+            volume: Arc::new(AtomicI32::new(chrome.settings.volume)),
             muted: Arc::new(AtomicI32::new(0)),
             name: String::new(),
             media_info: Vec::new(),
@@ -245,12 +252,7 @@ impl App {
             playlist: Playlist::default(),
             dropped: Vec::new(),
             osd: Osd::default(),
-            chrome: {
-                let chrome = chrome::Chrome::default();
-                theme::set_theme(chrome.settings.theme);
-                theme::set_accent(chrome.settings.accent);
-                chrome
-            },
+            chrome,
             exit_requested: false,
             last_title: Instant::now() - Duration::from_secs(5),
             drain: vec![0.0; 4096],
@@ -317,6 +319,8 @@ impl App {
             .into_owned();
         self.media_info = mediainfo::describe(path);
         self.subtitles = sidecars::Sidecars::new(path);
+        self.subtitles
+            .set_enabled(self.chrome.settings.subtitles_visible);
         self.player.open(source, now_ms());
         self.current_path = Some(path.to_path_buf());
         self.video_dims = video_dims;
@@ -1119,6 +1123,12 @@ impl ApplicationHandler for App {
                 }
             }
             event => self.pointer_event(event),
+        }
+    }
+
+    fn exiting(&mut self, _event_loop: &ActiveEventLoop) {
+        if !self.failed && self.window_ready && self.chrome.settings != panel::Settings::load() {
+            self.chrome.settings.persist();
         }
     }
 

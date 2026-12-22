@@ -595,6 +595,13 @@ pub(crate) struct Flash {
 }
 
 impl Chrome {
+    pub(crate) fn with_settings(settings: Settings) -> Self {
+        Self {
+            settings,
+            ..Self::default()
+        }
+    }
+
     pub(crate) fn drag_kind(&self) -> Drag {
         self.drag
     }
