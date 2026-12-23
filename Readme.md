@@ -47,6 +47,8 @@ Linux install and runtime dependencies: see [ZORIN.md](ZORIN.md).
   UI follows Windows/Linux display scaling.
 - Status bar ("stats for nerds") is **hidden by default**; enable it in
   `Options → Settings → Show status bar (stats)`.
+- Settings persist across restarts (`settings.conf` next to the favourites store):
+  volume, theme, accent, status bar, subtitles, auto-update, fullscreen-on-start.
 - Right-click context menu on the video (play/pause, stop, seek, fullscreen, subtitle,
   properties, …).
 - Menus follow the classic grouping: `File` (open, properties, close), `View` (status bar,
@@ -74,6 +76,8 @@ Linux install and runtime dependencies: see [ZORIN.md](ZORIN.md).
 - Vertical, square and ultrawide clips are fitted, never zoomed/cropped.
 - Playlist, fullscreen, chapters, OSD messages, subtitle sidecar loading (`filename.srt`,
   etc.) with cycle/toggle, embedded subtitles decoded in mkv/mp4/mov.
+- **End of media stops on the last frame** — no auto-next, no loop. Press Play (or pick a
+  playlist item) to start again.
 - Drag & drop and `Open with`; command-line paths (several paths form a playlist).
 
 **Updates**
@@ -158,7 +162,6 @@ Earlier milestone notes and the parity audit live in
 - `Play → Filters…` / `Shaders…` panels (decoder chain info, HQ scaling toggle).
 - Properties does not show codec bitrates or per-stream language/title yet.
 - Speed changes resample audio (pitch follows speed); no time-stretch / pitch preservation.
-- Settings are not persisted across restarts yet (theme/volume/status rebuild each launch).
 - Hardware decode (D3D11/DXVA, VAAPI), no WASAPI exclusive, no DVD/Blu-ray, no HTTP/RTSP.
 - Linux update installs via the desktop package handler instead of silently.
 

@@ -59,7 +59,7 @@ mod update;
 use diagnostics::{report_error, write as diagnostic};
 use menu::Action;
 use osd::Osd;
-use playlist::{Direction, Playlist};
+use playlist::Playlist;
 use text::Canvas;
 
 const SEEK_STEP_MS: i64 = 5_000;
@@ -1164,7 +1164,13 @@ impl ApplicationHandler for App {
             let state = self.player.state();
             self.player.tick(now);
             if state != PlayState::Ended && self.player.state() == PlayState::Ended {
-                self.switch_track(Direction::Next);
+                // End of media: hold the last frame and stay ended. No auto-next
+                // and no replay — the user presses Play (or picks a playlist
+                // item) to start again.
+                if let Some(sink) = &self.sink {
+                    sink.set_paused(true);
+                }
+                self.request_redraw();
             }
         }
         let now = now_ms();
